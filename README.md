@@ -133,6 +133,8 @@ Hinweise:
 ## Changelog
 ### **WORK IN PROGRESS**
 
+- fix: objects follow changes of the API response instead of producing a warning on every poll (#145, #146): a channel becomes a state when the API now delivers a single value (stale children are removed, children with history settings are kept), a state becomes a channel when an object arrives, a missing or no longer fitting `common.type` is updated (`mixed` if the type keeps changing); `null` is not written into an existing channel
+- fix: numbers with 16-17 significant digits (e.g. `1566.1000000000001`) are no longer stored as strings
 - fix: commands with a single object parameter (e.g. `setSchedule`) now send the JSON written to `setValue` as an object instead of a string; boolean parameters are no longer sent as 1/0
 
 ### 2.6.0 (2026-11-24)
