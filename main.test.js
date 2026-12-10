@@ -634,5 +634,16 @@ describe('main.js', () => {
       clearTimeout(adapter.refreshTimeout);
       expect(adapter.states[id]).to.deep.equal({ val: 22, ack: false });
     });
+
+    it('sends no command to a host other than the Viessmann API', async () => {
+      for (const uri of ['https://api.viessmann-climatesolutions.com.example.org/x', 'http://api.viessmann-climatesolutions.com/x', 'not a url']) {
+        const adapter = command(() => ({}), uri);
+        await send(adapter);
+        expect(adapter.requests).to.have.length(0);
+      }
+      const former = command(() => ({}), 'https://api.viessmann.com/iot/v2/features/x/commands/c');
+      await send(former);
+      expect(former.requests).to.have.length(1);
+    });
   });
 });

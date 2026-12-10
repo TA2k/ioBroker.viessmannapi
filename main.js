@@ -30,6 +30,8 @@ const { rateLimitReset } = require('./lib/rateLimit');
 
 // Keys of a feature that only describe it and never carry a value (see option "skipMetadata")
 const FEATURE_META_KEYS = ['feature', 'gatewayId', 'deviceId', 'apiVersion', 'isEnabled', 'isReady', 'uri'];
+// Hosts a command uri may point to, so the bearer token never goes elsewhere (api.viessmann.com is the former domain)
+const API_HOSTS = ['api.viessmann-climatesolutions.com', 'api.viessmann.com'];
 // Keys a feature object uses for its own data. Anything else below a feature channel belongs to a nested feature.
 const FEATURE_OWN_KEYS = [...FEATURE_META_KEYS, 'timestamp', 'properties', 'commands', 'deprecated', 'components'];
 
@@ -1019,6 +1021,17 @@ class Viessmannapi extends utils.Adapter {
 
         if (!uriState || !uriState.val) {
           this.log.info('No URI found');
+          return;
+        }
+        let host = '';
+        try {
+          const url = new URL(String(uriState.val));
+          host = url.protocol === 'https:' ? url.hostname : '';
+        } catch {
+          // no valid URL
+        }
+        if (!API_HOSTS.includes(host)) {
+          this.log.error('Command not sent: ' + uriState.val + ' is no Viessmann API URL');
           return;
         }
 
