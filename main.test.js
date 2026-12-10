@@ -131,4 +131,198 @@ describe('main.js', () => {
       }
     });
   });
+
+  describe('login failed', () => {
+    const authorizeUrl = 'https://iam.viessmann-climatesolutions.com/idp/v3/authorize';
+    const failLogin = (error) => setup(() => {
+      throw Object.assign(error, { request: {} });
+    });
+
+    it('retries after network errors, timeouts, 429 and 5xx, without a token request', async () => {
+      for (const error of [new Error('ENOTFOUND'), new Error('timeout of 30000ms exceeded'), httpError(429), httpError(503)]) {
+        const adapter = failLogin(error);
+        await adapter.connect();
+        clearTimeout(adapter.reLoginTimeout);
+        expect(adapter.requests.map((r) => r.url)).to.deep.equal([authorizeUrl]);
+        expect(adapter.reLoginTimeout).to.not.equal(null);
+        expect(adapter.loginRetryDelay).to.equal(60 * 1000);
+      }
+    });
+
+    /**
+     * Runs two login attempts an hour apart and returns the adapter
+     * @param {(req: any) => any} handler
+     */
+    const twoAttempts = async (handler) => {
+      const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      try {
+        const adapter = setup(handler);
+        await adapter.connect();
+        await clock.tickAsync(60 * 60 * 1000 - 1);
+        expect(adapter.requests.filter((r) => r.url === authorizeUrl)).to.have.length(1);
+        await clock.tickAsync(1);
+        expect(adapter.requests.filter((r) => r.url === authorizeUrl)).to.have.length(2);
+        expect(adapter.reLoginTimeout).to.not.equal(null);
+        clearTimeout(adapter.reLoginTimeout);
+        return adapter;
+      } finally {
+        clock.restore();
+      }
+    };
+
+    it('retries a login rejected by redirect hourly and logs the rejection once', async () => {
+      const adapter = await twoAttempts(() => {
+        throw Object.assign(new Error('ECONNREFUSED'), {
+          request: { _currentUrl: 'http://localhost:4200/?error=access_denied&error_description=denied' },
+        });
+      });
+      expect(adapter.logs.filter((l) => l.includes('Login rejected'))).to.have.length(1);
+      expect(adapter.logs.join('\n')).to.include('access_denied denied');
+    });
+
+    it('retries when the error carries no request', async () => {
+      const adapter = setup(() => {
+        throw new Error('socket hang up');
+      });
+      await adapter.connect();
+      clearTimeout(adapter.reLoginTimeout);
+      expect(adapter.reLoginTimeout).to.not.equal(null);
+      expect(adapter.logs.filter((l) => l.includes('Login rejected'))).to.have.length(0);
+    });
+
+    it('retries a login rejected with 400, 401 or 403 hourly and logs the rejection once', async () => {
+      for (const status of [400, 401, 403]) {
+        const adapter = await twoAttempts(() => {
+          throw Object.assign(httpError(status, { error_description: 'Client not registered.' }), { request: {} });
+        });
+        expect(adapter.logs.filter((l) => l.includes('Login rejected'))).to.have.length(1);
+        expect(adapter.logs.join('\n')).to.include(`HTTP ${status} Client not registered.`);
+      }
+    });
+
+    it('logs a rejection of the token step once per streak', async () => {
+      const adapter = await twoAttempts((req) => {
+        if (req.url.endsWith('/authorize')) {
+          throw Object.assign(new Error('ECONNREFUSED'), { request: { _currentUrl: 'http://localhost:4200/?code=c' } });
+        }
+        throw httpError(400, { error: 'invalid_grant' });
+      });
+      expect(adapter.logs.filter((l) => l.includes('Login rejected'))).to.have.length(1);
+    });
+
+    it('logs a new rejection again after a successful login', async () => {
+      let reject = true;
+      const adapter = setup((req) => {
+        if (req.url.endsWith('/authorize')) {
+          throw Object.assign(reject ? httpError(401) : new Error('ECONNREFUSED'), {
+            request: { _currentUrl: reject ? '' : 'http://localhost:4200/?code=c' },
+          });
+        }
+        return { access_token: 'a', refresh_token: 'r', expires_in: 3600 };
+      });
+      const rejectedLines = () => adapter.logs.filter((l) => l.includes('Login rejected')).length;
+      await adapter.relogin();
+      clearTimeout(adapter.reLoginTimeout);
+      adapter.reLoginTimeout = null;
+      reject = false;
+      expect(await adapter.login()).to.equal(true);
+      reject = true;
+      await adapter.relogin();
+      clearTimeout(adapter.reLoginTimeout);
+      expect(rejectedLines()).to.equal(2);
+    });
+
+    it('is no rejection when the authorize step fails with 4xx but the code arrives', async () => {
+      const adapter = setup((req) => {
+        if (req.url.endsWith('/authorize')) {
+          throw Object.assign(httpError(400), { request: { _currentUrl: 'http://localhost:4200/?code=c' } });
+        }
+        return { access_token: 'a', refresh_token: 'r', expires_in: 3600 };
+      });
+      expect(await adapter.login()).to.equal(true);
+      expect(adapter.loginRejected).to.equal('');
+    });
+
+    it('handles an IAM answer without body and a failing retry without crashing', async () => {
+      const adapter = failLogin(Object.assign(new Error('400'), { response: { status: 400 } }));
+      await adapter.connect();
+      clearTimeout(adapter.reLoginTimeout);
+      expect(adapter.reLoginTimeout).to.not.equal(null);
+
+      const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      try {
+        const other = setup(() => ({}));
+        other.retryLogin(() => Promise.reject(new Error('boom')));
+        await clock.tickAsync(60 * 1000);
+        expect(other.logs).to.include('error: Login failed: Error: boom');
+      } finally {
+        clock.restore();
+      }
+    });
+
+    it('skips polls and events while a login is pending', async () => {
+      const adapter = setup(() => ({ data: [] }));
+      adapter.installationArray = [installation(1, [gateway('g1')])];
+      adapter.gateWayIndexOject = { 1: 1 };
+      adapter.retryLogin(async () => {});
+      await adapter.updateDevices();
+      await adapter.getEvents();
+      clearTimeout(adapter.reLoginTimeout);
+      expect(adapter.requests).to.have.length(0);
+      expect(adapter.logs.filter((l) => !l.startsWith('debug') && !l.startsWith('warn: Login failed'))).to.have.length(0);
+    });
+
+    it('refreshes the token every 3500 s when the answer has no expires_in', async () => {
+      const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
+      try {
+        const adapter = setup((req) => {
+          if (req.url.endsWith('/authorize')) {
+            throw Object.assign(new Error('ECONNREFUSED'), { request: { _currentUrl: 'http://localhost:4200/?code=c' } });
+          }
+          if (req.url.endsWith('/token')) {
+            return { access_token: 'a', refresh_token: 'r' };
+          }
+          return { data: [] };
+        });
+        adapter.config = { interval: 60, eventInterval: 300, disableEvents: true };
+        await adapter.connect();
+        const refreshes = () => adapter.requests.filter((r) => String(r.data).startsWith('grant_type=refresh_token')).length;
+        await clock.tickAsync(3500 * 1000 - 1);
+        expect(refreshes()).to.equal(0);
+        await clock.tickAsync(1);
+        expect(refreshes()).to.equal(1);
+        adapter.onUnload(() => {});
+      } finally {
+        clock.restore();
+      }
+    });
+
+    it('logs in once when the token refresh fails repeatedly', async () => {
+      const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      try {
+        const adapter = setup((req) => {
+          if (req.url.endsWith('/authorize')) {
+            throw Object.assign(new Error('ECONNREFUSED'), { request: { _currentUrl: 'http://localhost:4200/?code=c' } });
+          }
+          if (String(req.data).startsWith('grant_type=refresh_token')) {
+            throw httpError(400, { error: 'invalid_grant' });
+          }
+          return { access_token: 'a', refresh_token: 'r', expires_in: 3600 };
+        });
+        const logins = () => adapter.requests.filter((r) => r.url === authorizeUrl).length;
+        await adapter.refreshToken();
+        await clock.tickAsync(45 * 1000);
+        await adapter.refreshToken();
+        await clock.tickAsync(15 * 1000 - 1);
+        expect(logins()).to.equal(0);
+        await clock.tickAsync(1);
+        expect(logins()).to.equal(1);
+        await clock.tickAsync(60 * 60 * 1000);
+        expect(logins()).to.equal(1);
+        expect(adapter.reLoginTimeout).to.equal(null);
+      } finally {
+        clock.restore();
+      }
+    });
+  });
 });

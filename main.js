@@ -135,27 +135,36 @@ class Viessmannapi extends utils.Adapter {
       await this.setStateAsync('info.disabledCleanupDone', true, true);
     }
 
-    await this.login();
-    if (this.session.access_token) {
-      // updateDevices fetches the installations first
-      await this.updateDevices(true);
-      await this.initEvents();
-      this.updateInterval = setInterval(async () => {
-        await this.updateDevices();
-        // the installations may only be known since this poll
-        await this.initEvents();
-      }, this.config.interval * 60 * 1000);
-
-      if (!this.config.disableEvents) {
-        this.eventInterval = setInterval(async () => {
-          await this.getEvents();
-        }, this.config.eventInterval * 60 * 1000);
-      }
-
-      this.refreshTokenInterval = setInterval(() => {
-        this.refreshToken();
-      }, (this.session.expires_in - 100) * 1000);
+    await this.connect();
+  }
+  /**
+   * Logs in and starts polling. A failed login is retried, see retryLogin.
+   */
+  async connect() {
+    if (!(await this.login())) {
+      this.retryLogin(() => this.connect());
+      return;
     }
+    // updateDevices fetches the installations first
+    await this.updateDevices(true);
+    await this.initEvents();
+    this.updateInterval = setInterval(async () => {
+      await this.updateDevices();
+      // the installations may only be known since this poll
+      await this.initEvents();
+    }, this.config.interval * 60 * 1000);
+
+    if (!this.config.disableEvents) {
+      this.eventInterval = setInterval(async () => {
+        await this.getEvents();
+      }, this.config.eventInterval * 60 * 1000);
+    }
+
+    // without a usable expires_in the interval would be NaN and fire continuously
+    const expiresIn = Number(this.session.expires_in) > 100 ? Number(this.session.expires_in) : 3600;
+    this.refreshTokenInterval = setInterval(() => {
+      this.refreshToken();
+    }, (expiresIn - 100) * 1000);
   }
   /**
    * Once, as soon as the installations are known: reads the events, or removes their objects when events are disabled
@@ -175,8 +184,58 @@ class Viessmannapi extends utils.Adapter {
       await this.getEvents();
     }
   }
+  /**
+   * Logs in again after the token refresh failed, retried like the login at start
+   */
+  async relogin() {
+    if (!(await this.login())) {
+      this.retryLogin(() => this.relogin());
+    }
+  }
+  /**
+   * Schedules the next login after a failed one with growing delay (1, 2, 4 ... min, at most hourly).
+   * A login the IAM rejected is retried hourly right away: wrong settings fail again, and repeating a
+   * wrong password often can lock the account, but a hiccup or a client ID still being registered heals.
+   * At most one login is pending.
+   * @param {() => Promise<void>} next login to run
+   */
+  retryLogin(next) {
+    if (this.reLoginTimeout) {
+      return;
+    }
+    let delay;
+    if (this.loginRejected) {
+      delay = 60 * 60 * 1000;
+      if (!this.rejectionLogged) {
+        this.rejectionLogged = true;
+        this.log.error(
+          `Login rejected by Viessmann (${this.loginRejected}). Please check username, password, client ID and its redirect URI http://localhost:4200/. Next login in 60 min, then hourly`,
+        );
+      }
+    } else {
+      this.loginRetryDelay = Math.min((this.loginRetryDelay || 30 * 1000) * 2, 60 * 60 * 1000);
+      delay = this.loginRetryDelay;
+      this.log.warn(`Login failed. Next login in ${delay / 60000} min`);
+    }
+    this.reLoginTimeout = setTimeout(() => {
+      this.reLoginTimeout = null;
+      next().catch((error) => this.log.error('Login failed: ' + error));
+    }, delay);
+  }
+  /**
+   * @returns {Promise<boolean>} true if logged in; after a rejected login this.loginRejected names the reason
+   */
   async login() {
     const [code_verifier, codeChallenge] = this.getCodeChallenge();
+    this.loginRejected = '';
+    // 400/401/403 of the IAM mean wrong credentials or client settings; network errors, 429 and 5xx pass
+    const checkRejected = (error) => {
+      const response = error.response;
+      if (response && [400, 401, 403].includes(response.status)) {
+        const data = response.data || {};
+        this.loginRejected = `HTTP ${response.status} ${data.error_description || data.error || ''}`.trim();
+      }
+    };
 
     /** @type {Record<string, any>} */
     const headers = {
@@ -205,30 +264,39 @@ class Viessmannapi extends utils.Adapter {
         return res.data;
       })
       .catch((error) => {
-        if (error.request._currentUrl) {
+        if (error.request && error.request._currentUrl) {
           this.log.debug(error.request._currentUrl);
           const parsedParams = qs.parse(error.request._currentUrl.split('?')[1]);
           if (parsedParams.code) {
             return parsedParams.code;
           }
+          // the IAM can also reject the login with a redirect carrying error instead of code
+          if (parsedParams.error) {
+            this.loginRejected = `${parsedParams.error} ${parsedParams.error_description || ''}`.trim();
+          }
           this.log.error(error.request._currentUrl.split('?')[1]);
         }
+        checkRejected(error);
         this.log.error(error);
         if (error.response) {
           if (error.response.data && error.response.data.error_description === 'Client not registered.') {
             this.log.error(
-              'Cannot find clientId in the viessmann Account. Please wait 15min if the clientId is new and try again',
+              'Cannot find clientId in the viessmann Account. A new clientId needs about 15min, the login is repeated hourly',
             );
           }
 
           this.log.error(JSON.stringify(error.response.data));
-          if (error.response.data.error && error.response.data.error === 'Invalid redirection URI.') {
+          if (error.response.data && error.response.data.error === 'Invalid redirection URI.') {
             this.log.error(
               'Please add / at the end of the redirect URI in viessman app settings: http://localhost:4200/',
             );
           }
         }
       });
+    if (!code) {
+      this.log.error('Login failed: no authorization code received');
+      return false;
+    }
     data = {
       grant_type: 'authorization_code',
       code: code,
@@ -237,7 +305,7 @@ class Viessmannapi extends utils.Adapter {
       redirect_uri: 'http://localhost:4200/',
     };
     delete headers.Authorization;
-    await this.requestClient({
+    return await this.requestClient({
       method: 'post',
       url: 'https://iam.viessmann-climatesolutions.com/idp/v3/token',
       headers: headers,
@@ -247,9 +315,12 @@ class Viessmannapi extends utils.Adapter {
         this.log.debug(JSON.stringify(res.data));
         this.session = res.data;
         this.setState('info.connection', this.installationArray.length > 0, true);
-        return res.data;
+        this.loginRetryDelay = 0;
+        this.rejectionLogged = false;
+        return true;
       })
       .catch((error) => {
+        checkRejected(error);
         this.setState('info.connection', false, true);
         this.log.error(error);
         if (error.response && error.response.status === 429) {
@@ -258,6 +329,7 @@ class Viessmannapi extends utils.Adapter {
         if (error.response) {
           this.log.error(JSON.stringify(error.response.data));
         }
+        return false;
       });
   }
   async getDeviceIds() {
@@ -386,6 +458,10 @@ class Viessmannapi extends utils.Adapter {
       Authorization: 'Bearer ' + this.session.access_token,
     };
 
+    if (this.reLoginTimeout) {
+      this.log.debug('Waiting for the next login, poll skipped');
+      return;
+    }
     if (this.installationArray.length === 0 && Date.now() >= this.installationRetryAt) {
       // at start or after a failed fetch: without installations nothing could be polled
       await this.getDeviceIds();
@@ -673,6 +749,10 @@ class Viessmannapi extends utils.Adapter {
       'User-Agent': this.userAgent,
       Authorization: 'Bearer ' + this.session.access_token,
     };
+    if (this.reLoginTimeout) {
+      this.log.debug('Waiting for the next login, events skipped');
+      return;
+    }
     for (const installation of this.installationArray) {
       const installationId = installation.id.toString();
       const currentGatewayIndex = this.gateWayIndexOject[installationId];
@@ -749,6 +829,7 @@ class Viessmannapi extends utils.Adapter {
       .then((res) => {
         this.log.debug(JSON.stringify(res.data));
         this.session = res.data;
+        this.rejectionLogged = false;
         this.setState('info.connection', this.installationArray.length > 0, true);
         return res.data;
       })
@@ -757,10 +838,7 @@ class Viessmannapi extends utils.Adapter {
         this.log.error('refresh token failed');
         this.log.error(error);
         error.response && this.log.error(JSON.stringify(error.response.data));
-        this.log.error('Start relogin in 1min');
-        this.reLoginTimeout = setTimeout(() => {
-          this.login();
-        }, 1000 * 60 * 1);
+        this.retryLogin(() => this.relogin());
       });
   }
   getCodeChallenge() {
