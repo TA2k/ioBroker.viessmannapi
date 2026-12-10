@@ -126,14 +126,11 @@ class Viessmannapi extends utils.Adapter {
         if (enabledStates[id] && enabledStates[id].val === false && id.includes('.features.')) {
           // id looks like <namespace>.<inst>.<device>.features.<feature>.isEnabled
           // delete the feature channel (parent of the isEnabled state)
-          const featurePath = id.substring(0, id.lastIndexOf('.isEnabled'));
-          try {
-            this.log.debug('Deleting disabled feature: ' + featurePath);
-            await this.delObjectAsync(featurePath, { recursive: true });
-            removed++;
-          } catch (error) {
-            this.log.warn('Could not delete disabled feature ' + featurePath + ': ' + error);
-          }
+          const featurePath = id.substring(this.namespace.length + 1, id.lastIndexOf('.isEnabled'));
+          this.log.debug('Deleting disabled feature: ' + featurePath);
+          // keeps objects with custom settings (e.g. history)
+          await this.deleteObjects(featurePath);
+          removed++;
         }
       }
       this.log.info(`Disabled feature cleanup removed ${removed} features`);

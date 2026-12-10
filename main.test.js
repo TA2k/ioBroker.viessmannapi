@@ -518,4 +518,27 @@ describe('main.js', () => {
       expect(adapter.requests.filter((r) => r.url.includes('/features'))).to.have.length(1);
     });
   });
+
+  describe('one-time cleanup of disabled features', () => {
+    it('keeps objects with custom settings', async () => {
+      const adapter = setup(() => ({}));
+      const ns = 'viessmannapi.0.1.0.features.room';
+      const objects = {
+        [ns]: { type: 'channel' },
+        [ns + '.isEnabled']: { type: 'state' },
+        [ns + '.properties.value.value']: { type: 'state', common: { custom: { 'influxdb.0': { enabled: true } } } },
+      };
+      const deleted = [];
+      Object.assign(adapter, {
+        getAdapterObjectsAsync: async () => ({}),
+        getStatesAsync: async () => ({ [ns + '.isEnabled']: { val: false } }),
+        getObjectListAsync: async () => ({ rows: Object.keys(objects).map((id) => ({ id, value: objects[id] })) }),
+        delForeignObjectAsync: async (id) => deleted.push(id),
+        connect: async () => {},
+      });
+      await adapter.onReady();
+      expect(deleted).to.deep.equal([ns + '.isEnabled']);
+      expect(adapter.states['info.disabledCleanupDone'].val).to.equal(true);
+    });
+  });
 });
