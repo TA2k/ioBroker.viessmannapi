@@ -27,6 +27,7 @@ const crypto = require('crypto');
 const qs = require('qs');
 const { extractKeys } = require('./lib/extractKeys');
 const { parseCommandValue } = require('./lib/commandValue');
+const { rateLimitReset } = require('./lib/rateLimit');
 
 // Keys of a feature that only describe it and never carry a value (see option "skipMetadata")
 const FEATURE_META_KEYS = ['feature', 'gatewayId', 'deviceId', 'apiVersion', 'isEnabled', 'isReady', 'uri'];
@@ -67,6 +68,8 @@ class Viessmannapi extends utils.Adapter {
     // an empty installation list is fetched again from this time (ms) on
     this.installationRetryAt = 0;
     this.eventsInitialized = false;
+    // API requests pause until this time (ms) after a 429
+    this.rateLimitUntil = 0;
   }
 
   /**
@@ -339,6 +342,9 @@ class Viessmannapi extends utils.Adapter {
       'User-Agent': this.userAgent,
       Authorization: 'Bearer ' + this.session.access_token,
     };
+    if (this.isRateLimited()) {
+      return;
+    }
 
     await this.requestClient({
       method: 'get',
@@ -373,10 +379,10 @@ class Viessmannapi extends utils.Adapter {
       })
       .catch((error) => {
         this.setState('info.connection', false, true);
-        this.log.error(error);
-        if (error.response && error.response.status === 429) {
-          this.log.info('Rate limit reached. Will be reseted next day 02:00');
+        if (this.handleRateLimit(error)) {
+          return;
         }
+        this.log.error(error);
         error.response && this.log.error(JSON.stringify(error.response.data));
       });
     for (const installation of this.installationArray) {
@@ -508,6 +514,9 @@ class Viessmannapi extends utils.Adapter {
             this.log.debug('ignore ' + device.deviceType);
             continue;
           }
+          if (this.isRateLimited()) {
+            return;
+          }
           this.log.debug('Start Update for ' + device.id);
           await this.requestClient({
             method: 'get',
@@ -576,8 +585,17 @@ class Viessmannapi extends utils.Adapter {
 
                 return;
               }
-              if (error.response && error.response.status === 429) {
-                this.log.info('Rate limit reached. Will be reseted next day 02:00');
+              if (this.handleRateLimit(error)) {
+                return;
+              }
+              if (error.response && error.response.status === 502) {
+                this.log.info(JSON.stringify(error.response.data));
+                this.log.info('Please check the connection of your gateway');
+                return;
+              }
+              if (error.response && error.response.status === 504) {
+                this.log.info('Viessmann API is not available please try again later');
+                return;
               }
               if (error.response && error.response.status >= 500) {
                 this.log.info(
@@ -586,13 +604,6 @@ class Viessmannapi extends utils.Adapter {
                     '. ViessmanAPI not available because of unstable server. Please contact Viessmann and ask them to improve their server',
                 );
                 return;
-              }
-              if (error.response && error.response.status === 502) {
-                this.log.info(JSON.stringify(error.response.data));
-                this.log.info('Please check the connection of your gateway');
-              }
-              if (error.response && error.response.status === 504) {
-                this.log.info('Viessmann API is not available please try again later');
               }
               this.log.error(url);
               this.log.error(error);
@@ -762,6 +773,9 @@ class Viessmannapi extends utils.Adapter {
         this.log.warn('No gateway found for installation ' + installation.id + 'and index ' + currentGatewayIndex);
         continue;
       }
+      if (this.isRateLimited()) {
+        return;
+      }
       // Note: The events endpoint /iot/v2/events-history/... was already V2 in the original code. No change needed here.
       // const gatewaySerial = installation['gateways'][currentGatewayIndex - 1].serial.toString();
       await this.requestClient({
@@ -800,8 +814,8 @@ class Viessmannapi extends utils.Adapter {
 
             return;
           }
-          if (error.response && error.response.status === 429) {
-            this.log.info('Rate limit reached. Will be reseted next day 02:00');
+          if (this.handleRateLimit(error)) {
+            return;
           }
           if (error.response && error.response.status === 502) {
             this.log.info(JSON.stringify(error.response.data));
@@ -842,6 +856,27 @@ class Viessmannapi extends utils.Adapter {
         error.response && this.log.error(JSON.stringify(error.response.data));
         this.retryLogin(() => this.relogin());
       });
+  }
+  /**
+   * Pauses all API requests until the rate limit resets
+   * @param {any} error error of an API request
+   * @returns {boolean} true if the error was a rate limit
+   */
+  handleRateLimit(error) {
+    const until = rateLimitReset(error, Date.now());
+    if (!until) {
+      return false;
+    }
+    this.rateLimitUntil = until;
+    this.log.warn('Rate limit reached. API requests paused until ' + new Date(until).toLocaleString());
+    return true;
+  }
+  isRateLimited() {
+    if (Date.now() < this.rateLimitUntil) {
+      this.log.debug('Rate limit reached, request skipped until ' + new Date(this.rateLimitUntil).toLocaleString());
+      return true;
+    }
+    return false;
   }
   getCodeChallenge() {
     const chars = '0123456789abcdef';
@@ -925,6 +960,10 @@ class Viessmannapi extends utils.Adapter {
           return;
         }
 
+        if (Date.now() < this.rateLimitUntil) {
+          this.log.warn('Rate limit reached, command not sent: ' + id);
+          return;
+        }
         this.log.debug('Data to send: ' + JSON.stringify(data));
 
         const headers = {
@@ -959,6 +998,9 @@ class Viessmannapi extends utils.Adapter {
             return res.data;
           })
           .catch((error) => {
+            if (this.handleRateLimit(error)) {
+              return;
+            }
             this.log.error(error);
             if (error.response) {
               this.log.error(JSON.stringify(error.response.data));
@@ -975,6 +1017,8 @@ class Viessmannapi extends utils.Adapter {
             this.log.error('URL: ' + uriState.val);
             this.log.error('Data: ' + JSON.stringify(data));
           });
+        // several commands in a row cause one refresh
+        clearTimeout(this.refreshTimeout);
         this.refreshTimeout = setTimeout(async () => {
           await this.updateDevices();
         }, 10 * 1000);

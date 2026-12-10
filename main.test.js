@@ -35,10 +35,10 @@ require.cache[corePath] = /** @type {any} */ ({ id: corePath, filename: corePath
 const createAdapter = require('./main.js');
 
 const installation = (id, gateways) => ({ id, description: 'inst' + id, gateways });
-const gateway = (serial, roles = ['type:boiler']) => ({
+const gateway = (serial, deviceIds = ['0']) => ({
   serial,
   aggregatedStatus: 'WorksProperly',
-  devices: [{ id: '0', gatewaySerial: serial, roles, modelId: 'm' }],
+  devices: deviceIds.map((id) => ({ id, gatewaySerial: serial, roles: ['type:boiler'], modelId: 'm' })),
 });
 const httpError = (status, data = {}) => Object.assign(new Error('HTTP ' + status), { response: { status, data } });
 
@@ -338,6 +338,52 @@ describe('main.js', () => {
       await adapter.updateDevices(true);
       const polled = adapter.requests.filter((r) => r.url.includes('/features')).map((r) => r.url.match(/installations\/(\d+\/gateways\/\w+)/)[1]);
       expect(polled).to.deep.equal(['111/gateways/gA', '222/gateways/gB2']);
+    });
+  });
+
+  describe('rate limit', () => {
+    const features = (r) => r.method === 'get' && r.url.includes('/features');
+
+    it('pauses polling, events and commands until limitReset after a 429', async () => {
+      const limitReset = Date.now() + 60 * 60 * 1000;
+      const adapter = setup((req) => {
+        if (req.url.includes('/equipment/installations')) {
+          return { data: [installation(1, [gateway('g1', ['0', '1'])])] };
+        }
+        throw httpError(429, { errorType: 'RATE_LIMIT_EXCEEDED', extendedPayload: { limitReset } });
+      });
+      adapter.config = { gatewayIndex: 1 };
+      await adapter.updateDevices(true);
+      // the second device is not requested after the 429 of the first
+      expect(adapter.requests.filter(features)).to.have.length(1);
+      expect(adapter.rateLimitUntil).to.equal(limitReset);
+
+      const count = adapter.requests.length;
+      await adapter.updateDevices();
+      await adapter.getEvents();
+      adapter.objects['1.0.features.x.commands.c.setValue'] = { common: { param: 'value' } };
+      adapter.states['1.0.features.x.commands.c.uri'] = { val: 'https://api.viessmann-climatesolutions.com/iot/v2/features/x/commands/c' };
+      await adapter.onStateChange('viessmannapi.0.1.0.features.x.commands.c.setValue', { val: 1, ack: false });
+      expect(adapter.requests).to.have.length(count);
+    });
+
+    it('refreshes once after several commands in a row', async () => {
+      const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      try {
+        const adapter = setup(() => ({ data: [] }));
+        adapter.installationArray = [installation(1, [gateway('g1')])];
+        adapter.gateWayIndexOject = { 1: 1 };
+        adapter.objects['1.0.features.x.commands.c.setValue'] = { common: { param: 'value' } };
+        adapter.states['1.0.features.x.commands.c.uri'] = { val: 'https://api.viessmann-climatesolutions.com/iot/v2/features/x/commands/c' };
+        for (const val of [1, 2, 3]) {
+          await adapter.onStateChange('viessmannapi.0.1.0.features.x.commands.c.setValue', { val, ack: false });
+        }
+        await clock.tickAsync(10 * 1000);
+        expect(adapter.requests.filter((r) => r.method === 'post')).to.have.length(3);
+        expect(adapter.requests.filter(features)).to.have.length(1);
+      } finally {
+        clock.restore();
+      }
     });
   });
 });
