@@ -65,6 +65,8 @@ class Viessmannapi extends utils.Adapter {
     this.session = {};
     this.rangeMapSupport = {};
     this.gateWayIndexOject = {};
+    // serials of the gateways extracted at start, per installation
+    this.gatewaySerials = {};
     // an empty installation list is fetched again from this time (ms) on
     this.installationRetryAt = 0;
     this.eventsInitialized = false;
@@ -151,7 +153,20 @@ class Viessmannapi extends utils.Adapter {
     // updateDevices fetches the installations first
     await this.updateDevices(true);
     await this.initEvents();
+    // the hourly refresh of the installation states must not push a setup at the edge over the daily limit of 1450
+    const statusRefreshFits = () => this.regularRequestsPerDay() <= 1400;
+    if (!statusRefreshFits()) {
+      this.log.debug(
+        `About ${Math.round(this.regularRequestsPerDay())} requests per day: installation states are read at start only`,
+      );
+    }
+    let polls = 0;
     this.updateInterval = setInterval(async () => {
+      // states of the installations such as aggregatedStatus (#51): one request about once an hour
+      const due = ++polls % Math.max(1, Math.round(60 / this.config.interval)) === 0;
+      if (due && this.installationArray.length > 0 && statusRefreshFits()) {
+        await this.getDeviceIds(true);
+      }
       await this.updateDevices();
       // the installations may only be known since this poll
       await this.initEvents();
@@ -335,7 +350,10 @@ class Viessmannapi extends utils.Adapter {
         return false;
       });
   }
-  async getDeviceIds() {
+  /**
+   * @param {boolean} [statusOnly] only update the states of the installations (e.g. aggregatedStatus), keep the device list
+   */
+  async getDeviceIds(statusOnly) {
     const headers = {
       'Content-Type': 'application/json',
       Accept: '*/*',
@@ -354,12 +372,39 @@ class Viessmannapi extends utils.Adapter {
       .then(async (res) => {
         this.log.debug(JSON.stringify(res.data));
         if (res.data.data && res.data.data.length > 0) {
-          this.installationArray = res.data.data;
           this.setState('info.connection', true, true);
+          if (statusOnly) {
+            // the same ids as at start: the installations and gateways (by serial, in order) extracted then,
+            // whatever their status is now, so a gateway gone offline shows as offline
+            for (const installation of res.data.data) {
+              const serials = this.gatewaySerials[installation.id];
+              if (!serials) {
+                continue;
+              }
+              const gateways = serials.map((serial) => (installation.gateways || []).find((gateway) => gateway.serial === serial));
+              if (gateways.includes(undefined)) {
+                this.log.debug('Gateways of installation ' + installation.id + ' changed, states are updated at the next start');
+                continue;
+              }
+              installation.gateways = gateways;
+              this.extractKeys(this, installation.id.toString(), installation, null, true);
+            }
+            return;
+          }
+          this.installationArray = res.data.data;
           this.log.info(this.installationArray.length + ' installations found.');
           for (const installation of this.installationArray) {
             const installationId = installation.id.toString();
             this.log.info('Installation ' + installation.description + ' created');
+            if (installation.gateways.length > 1) {
+              this.log.info(
+                'Found ' + installation.gateways.length + ' gateways for installation for installation ' + installation.id,
+              );
+              this.log.debug(JSON.stringify(installation.gateways));
+              this.log.info('Filter out offline gateways.');
+            }
+            this.filterOfflineGateways(installation);
+            this.gatewaySerials[installation.id] = installation.gateways.map((gateway) => gateway.serial);
             await this.setObjectNotExistsAsync(installationId, {
               type: 'device',
               common: {
@@ -369,7 +414,7 @@ class Viessmannapi extends utils.Adapter {
             });
             this.extractKeys(this, installationId, installation, null, true);
           }
-        } else {
+        } else if (!statusOnly) {
           // an empty list is asked for again once an hour, not on every poll
           if (!this.installationRetryAt) {
             this.log.info('No installation found. Please connect your device with your Viessmann account');
@@ -378,27 +423,24 @@ class Viessmannapi extends utils.Adapter {
         }
       })
       .catch((error) => {
-        this.setState('info.connection', false, true);
+        if (statusOnly && error.response && error.response.status === 401) {
+          this.log.debug('Installation states: 401, the token is refreshed by the poll');
+          return;
+        }
+        statusOnly || this.setState('info.connection', false, true);
         if (this.handleRateLimit(error)) {
           return;
         }
         this.log.error(error);
         error.response && this.log.error(JSON.stringify(error.response.data));
       });
+    if (statusOnly) {
+      return;
+    }
     for (const installation of this.installationArray) {
       const installationId = installation.id.toString();
 
       let currentGatewayIndex = this.config.gatewayIndex;
-      if (installation.gateways.length > 1) {
-        this.log.info(
-          'Found ' + installation.gateways.length + ' gateways for installation for installation ' + installation.id,
-        );
-        this.log.debug(JSON.stringify(installation.gateways));
-        this.log.info('Filter out offline gateways.');
-        installation.gateways = installation.gateways.filter((gateway) => {
-          return gateway.aggregatedStatus !== 'Offline';
-        });
-      }
       // gatewayIndex applies to all installations: one with fewer gateways falls back to the first
       if (currentGatewayIndex > installation.gateways.length) {
         this.log.warn(
@@ -447,6 +489,44 @@ class Viessmannapi extends utils.Adapter {
         this.extractKeys(this, installationId + '.' + device.id + '.general', device);
       }
     }
+  }
+  /**
+   * With several gateways the offline ones are left out; gatewayIndex counts the remaining ones
+   * @param {Record<string, any>} installation
+   */
+  filterOfflineGateways(installation) {
+    if (installation.gateways.length > 1) {
+      installation.gateways = installation.gateways.filter((gateway) => gateway.aggregatedStatus !== 'Offline');
+    }
+  }
+  /**
+   * Gateways and (without allowVirtual) virtual devices are read at start only
+   * @param {Record<string, any>} device
+   */
+  isReadAtStartOnly(device) {
+    return device.roles.some((role) => {
+      if (role.includes('type:gateway;') || role === 'type:gateway') {
+        return true;
+      }
+      return role.includes('type:virtual') && !this.config.allowVirtual;
+    });
+  }
+  /**
+   * Requests per day of the regular timers: features of the polled devices, events and the hourly installation refresh
+   */
+  regularRequestsPerDay() {
+    const deviceList = this.config.devicelist ? this.config.devicelist.replace(/\s/g, '').split(',') : null;
+    let devices = 0;
+    for (const installation of this.installationArray) {
+      const gateway = installation.gateways[this.gateWayIndexOject[installation.id.toString()] - 1];
+      for (const device of gateway ? gateway.devices : []) {
+        if ((!deviceList || deviceList.includes(device.id.toString())) && !this.isReadAtStartOnly(device)) {
+          devices++;
+        }
+      }
+    }
+    const events = this.config.disableEvents ? 0 : (this.installationArray.length * 1440) / this.config.eventInterval;
+    return (devices * 1440) / this.config.interval + events + 24;
   }
   async updateDevices(ignoreFilter) {
     const statusArray = [
@@ -500,19 +580,12 @@ class Viessmannapi extends utils.Adapter {
           url = url.replace('$gatewaySerial', device.gatewaySerial);
           // Skip disabled features server-side (e.g. unused RoomControl rooms) so they never reach the client
           url += (url.includes('?') ? '&' : '?') + 'skipDisabled=true';
-          if (
-            !ignoreFilter &&
-            device.roles.some((role) => {
-              if (role.includes('type:gateway;') || role === 'type:gateway') {
-                return true;
-              }
-              if (role.includes('type:virtual') && !this.config.allowVirtual) {
-                return true;
-              }
-            })
-          ) {
-            this.log.debug('ignore ' + device.deviceType);
-            continue;
+          if (this.isReadAtStartOnly(device)) {
+            if (!ignoreFilter) {
+              this.log.debug('ignore ' + device.deviceType);
+              continue;
+            }
+            this.log.info(`Device ${device.id} (${device.deviceType}) is read at start only, role ${device.roles.join(', ')}`);
           }
           if (this.isRateLimited()) {
             return;

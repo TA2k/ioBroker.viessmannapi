@@ -400,4 +400,122 @@ describe('main.js', () => {
       }
     });
   });
+
+  describe('devices and states read at start only', () => {
+    it('refreshes the installation states with the same ids as at start', async () => {
+      // a fresh answer per request, as the adapter changes the objects it receives
+      const answer = () => {
+        const inst = installation(1, [gateway('gOff'), gateway('gOn')]);
+        inst.gateways[0].aggregatedStatus = 'Offline';
+        return { data: [inst, installation(2, [gateway('gNew')])] };
+      };
+      let data = answer();
+      const adapter = setup(() => data);
+      adapter.config = { gatewayIndex: 1 };
+      const extracted = [];
+      adapter.extractKeys = (_adapter, path, element) => {
+        if (!path.includes('.')) {
+          extracted.push([path, JSON.stringify(element)]);
+        }
+      };
+      await adapter.getDeviceIds();
+      const atStart = extracted.splice(0);
+      const known = adapter.installationArray;
+
+      // installation 3 is unknown: it is not touched until the next start
+      data = { data: [answer().data[0], installation(3, [gateway('gNew')])] };
+      await adapter.getDeviceIds(true);
+      expect(extracted).to.deep.equal(atStart.filter(([path]) => path === '1'));
+      expect(JSON.parse(extracted[0][1]).gateways.map((g) => g.serial)).to.deep.equal(['gOn']);
+      expect(adapter.installationArray).to.equal(known);
+    });
+
+    it('shows a gateway that went offline after start as offline under the same id', async () => {
+      let data = { data: [installation(1, [gateway('gA'), gateway('gB')])] };
+      const adapter = setup(() => data);
+      adapter.config = { gatewayIndex: 1 };
+      const extracted = [];
+      adapter.extractKeys = (_adapter, path, element) => path === '1' && extracted.push(element.gateways.map((g) => g.serial + ':' + g.aggregatedStatus));
+      await adapter.getDeviceIds();
+      data = { data: [installation(1, [gateway('gB'), gateway('gA')])] };
+      data.data[0].gateways[1].aggregatedStatus = 'Offline';
+      await adapter.getDeviceIds(true);
+      expect(extracted).to.deep.equal([
+        ['gA:WorksProperly', 'gB:WorksProperly'],
+        ['gA:Offline', 'gB:WorksProperly'],
+      ]);
+    });
+
+    it('logs nothing above debug for an empty answer or a 401 of the refresh', async () => {
+      let answer = () => ({ data: [] });
+      const adapter = setup(() => answer());
+      adapter.installationArray = [installation(1, [gateway('g1')])];
+      await adapter.getDeviceIds(true);
+      answer = () => {
+        throw httpError(401);
+      };
+      await adapter.getDeviceIds(true);
+      expect(adapter.installationRetryAt).to.equal(0);
+      expect(adapter.logs.filter((l) => !l.startsWith('debug'))).to.deep.equal([]);
+    });
+
+    it('counts all regular requests per day', async () => {
+      const adapter = setup(() => ({}));
+      adapter.installationArray = [installation(1, [gateway('g1', ['0', '1'])])];
+      adapter.gateWayIndexOject = { 1: 1 };
+      adapter.config = { interval: 1, devicelist: '0', disableEvents: true };
+      expect(adapter.regularRequestsPerDay()).to.equal(1440 + 24);
+      adapter.config = { interval: 1.25, devicelist: '0', eventInterval: 5 };
+      expect(adapter.regularRequestsPerDay()).to.equal(1152 + 288 + 24);
+      adapter.config = { interval: 5, eventInterval: 300 };
+      expect(adapter.regularRequestsPerDay()).to.equal(576 + 4.8 + 24);
+    });
+
+    it('refreshes the installation states hourly only within the request budget', async () => {
+      const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
+      try {
+        for (const [interval, eventInterval, disableEvents, expected] of [
+          [5, 300, true, 2],
+          [1, 300, true, 1],
+          [1.25, 5, false, 1],
+        ]) {
+          const adapter = setup((req) => {
+            if (req.url.endsWith('/authorize')) {
+              throw Object.assign(new Error('ECONNREFUSED'), { request: { _currentUrl: 'http://localhost:4200/?code=c' } });
+            }
+            if (req.url.endsWith('/token')) {
+              return { access_token: 'a', refresh_token: 'r', expires_in: 3600 };
+            }
+            if (req.url.includes('/equipment/installations')) {
+              return { data: [installation(1, [gateway('g1')])] };
+            }
+            return { data: [] };
+          });
+          adapter.config = { gatewayIndex: 1, interval, eventInterval, disableEvents };
+          await adapter.connect();
+          await clock.tickAsync(60 * 60 * 1000);
+          adapter.onUnload(() => {});
+          expect(adapter.requests.filter((r) => r.url.includes('/equipment/installations'))).to.have.length(expected);
+        }
+      } finally {
+        clock.restore();
+      }
+    });
+
+    it('tells at start which devices are not polled', async () => {
+      const adapter = setup((req) => {
+        if (req.url.includes('/equipment/installations')) {
+          const gw = gateway('g1', ['gateway']);
+          gw.devices[0].roles = ['type:gateway;VitoconnectOpto1'];
+          return { data: [installation(1, [gw])] };
+        }
+        return { data: [] };
+      });
+      adapter.config = { gatewayIndex: 1 };
+      await adapter.updateDevices(true);
+      expect(adapter.logs.filter((l) => l.startsWith('info: Device gateway'))).to.have.length(1);
+      await adapter.updateDevices();
+      expect(adapter.requests.filter((r) => r.url.includes('/features'))).to.have.length(1);
+    });
+  });
 });
