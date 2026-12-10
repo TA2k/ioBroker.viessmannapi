@@ -166,6 +166,10 @@ Hinweise:
 
 - Update to new viessmann api
 
+### 2.4.0
+
+- Add allow list to prevent rate limit with ViCare Einzelraumsteuerung
+
 ### 2.3.2
 
 - (TA2k) Fix Login flow
