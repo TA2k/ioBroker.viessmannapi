@@ -325,4 +325,19 @@ describe('main.js', () => {
       }
     });
   });
+
+  describe('several installations', () => {
+    it('polls every installation, an invalid gatewayIndex falls back to the first gateway', async () => {
+      const adapter = setup((req) => {
+        if (req.url.includes('/equipment/installations')) {
+          return { data: [installation(111, [gateway('gA')]), installation(222, [gateway('gB1'), gateway('gB2')])] };
+        }
+        return { data: [] };
+      });
+      adapter.config = { gatewayIndex: 2 };
+      await adapter.updateDevices(true);
+      const polled = adapter.requests.filter((r) => r.url.includes('/features')).map((r) => r.url.match(/installations\/(\d+\/gateways\/\w+)/)[1]);
+      expect(polled).to.deep.equal(['111/gateways/gA', '222/gateways/gB2']);
+    });
+  });
 });

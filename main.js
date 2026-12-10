@@ -392,17 +392,19 @@ class Viessmannapi extends utils.Adapter {
         installation.gateways = installation.gateways.filter((gateway) => {
           return gateway.aggregatedStatus !== 'Offline';
         });
-        //check if gatewayIndex is valid
-        if (currentGatewayIndex > installation.gateways.length) {
-          this.log.warn(
-            'Gateway Index ' +
-              currentGatewayIndex +
-              ' is not valid. Please check the number of gateways for installation ' +
-              installation.id +
-              ' index is set to 1',
-          );
-          currentGatewayIndex = 1;
-        }
+      }
+      // gatewayIndex applies to all installations: one with fewer gateways falls back to the first
+      if (currentGatewayIndex > installation.gateways.length) {
+        this.log.warn(
+          'Gateway Index ' +
+            currentGatewayIndex +
+            ' is not valid. Please check the number of gateways for installation ' +
+            installation.id +
+            ' index is set to 1',
+        );
+        currentGatewayIndex = 1;
+      }
+      if (installation.gateways.length > 1) {
         this.log.warn(
           'Found ' +
             installation.gateways.length +
@@ -417,7 +419,7 @@ class Viessmannapi extends utils.Adapter {
       if (!gateway || gateway == null) {
         this.log.warn('No gateway found for installation ' + installation.id + 'and index ' + currentGatewayIndex);
         this.log.info(JSON.stringify(installation.gateways));
-        return;
+        continue;
       }
       for (const device of gateway.devices) {
         await this.setObjectNotExistsAsync(installationId + '.' + device.id, {
@@ -472,7 +474,7 @@ class Viessmannapi extends utils.Adapter {
       const currentGatewayIndex = this.gateWayIndexOject[installation.id.toString()];
       if (!installation['gateways'][currentGatewayIndex - 1]) {
         this.log.warn('No gateway found for installation ' + installation.id);
-        return;
+        continue;
       }
 
       for (const device of installation['gateways'][currentGatewayIndex - 1]['devices']) {
@@ -758,7 +760,7 @@ class Viessmannapi extends utils.Adapter {
       const currentGatewayIndex = this.gateWayIndexOject[installationId];
       if (!installation['gateways'][currentGatewayIndex - 1]) {
         this.log.warn('No gateway found for installation ' + installation.id + 'and index ' + currentGatewayIndex);
-        return;
+        continue;
       }
       // Note: The events endpoint /iot/v2/events-history/... was already V2 in the original code. No change needed here.
       // const gatewaySerial = installation['gateways'][currentGatewayIndex - 1].serial.toString();
