@@ -324,6 +324,20 @@ describe('main.js', () => {
         clock.restore();
       }
     });
+
+    it('logs neither the auth code nor the tokens', async () => {
+      const adapter = setup((req) => {
+        if (req.url.endsWith('/authorize')) {
+          throw Object.assign(new Error('ECONNREFUSED'), { request: { _currentUrl: 'http://localhost:4200/?code=SECRETCODE' } });
+        }
+        return { access_token: 'SECRETACCESS', refresh_token: 'SECRETREFRESH', expires_in: 3600 };
+      });
+      adapter.config = { client_id: 'id' };
+      await adapter.login();
+      await adapter.refreshToken();
+      expect(adapter.session.refresh_token).to.equal('SECRETREFRESH');
+      expect(adapter.logs.join('\n')).to.not.include('SECRET');
+    });
   });
 
   describe('several installations', () => {

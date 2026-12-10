@@ -268,7 +268,7 @@ class Viessmannapi extends utils.Adapter {
       })
       .catch((error) => {
         if (error.request && error.request._currentUrl) {
-          this.log.debug(error.request._currentUrl);
+          this.log.debug(error.request._currentUrl.split('?')[0]); // the query holds the auth code
           const parsedParams = qs.parse(error.request._currentUrl.split('?')[1]);
           if (parsedParams.code) {
             return parsedParams.code;
@@ -315,7 +315,7 @@ class Viessmannapi extends utils.Adapter {
       data: qs.stringify(data),
     })
       .then((res) => {
-        this.log.debug(JSON.stringify(res.data));
+        this.log.debug('Token received, expires in ' + res.data.expires_in + ' s'); // never log the tokens
         this.session = res.data;
         this.setState('info.connection', this.installationArray.length > 0, true);
         this.loginRetryDelay = 0;
@@ -843,7 +843,7 @@ class Viessmannapi extends utils.Adapter {
         'grant_type=refresh_token&client_id=' + this.config.client_id + '&refresh_token=' + this.session.refresh_token,
     })
       .then((res) => {
-        this.log.debug(JSON.stringify(res.data));
+        this.log.debug('Token received, expires in ' + res.data.expires_in + ' s'); // never log the tokens
         this.session = res.data;
         this.rejectionLogged = false;
         this.setState('info.connection', this.installationArray.length > 0, true);
