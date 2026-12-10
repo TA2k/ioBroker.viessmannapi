@@ -64,6 +64,7 @@ class Viessmannapi extends utils.Adapter {
     this.eventsInitialized = false;
     // API requests pause until this time (ms) after a 429
     this.rateLimitUntil = 0;
+    this.unloaded = false;
   }
 
   /**
@@ -135,13 +136,24 @@ class Viessmannapi extends utils.Adapter {
    * Logs in and starts polling. A failed login is retried, see retryLogin.
    */
   async connect() {
-    if (!(await this.login())) {
+    const loggedIn = await this.login();
+    // stopped while waiting for the answer: start no timers
+    if (this.unloaded) {
+      return;
+    }
+    if (!loggedIn) {
       this.retryLogin(() => this.connect());
       return;
     }
     // updateDevices fetches the installations first
     await this.updateDevices(true);
+    if (this.unloaded) {
+      return;
+    }
     await this.initEvents();
+    if (this.unloaded) {
+      return;
+    }
     // the hourly refresh of the installation states must not push a setup at the edge over the daily limit of 1450
     const statusRefreshFits = () => this.regularRequestsPerDay() <= 1400;
     if (!statusRefreshFits()) {
@@ -207,7 +219,7 @@ class Viessmannapi extends utils.Adapter {
    * @param {() => Promise<void>} next login to run
    */
   retryLogin(next) {
-    if (this.reLoginTimeout) {
+    if (this.reLoginTimeout || this.unloaded) {
       return;
     }
     let delay;
@@ -641,6 +653,9 @@ class Viessmannapi extends utils.Adapter {
                 error.response && this.log.debug(JSON.stringify(error.response.data));
                 this.log.info(element.path + ' receive 401 error. Refresh Token in 30 seconds');
                 this.refreshTokenTimeout && clearTimeout(this.refreshTokenTimeout);
+                if (this.unloaded) {
+                  return;
+                }
                 this.refreshTokenTimeout = setTimeout(() => {
                   this.refreshToken();
                 }, 1000 * 30);
@@ -870,6 +885,9 @@ class Viessmannapi extends utils.Adapter {
 
             this.log.info('Get Events receive 401 error. Refresh Token in 30 seconds');
             this.refreshTokenTimeout && clearTimeout(this.refreshTokenTimeout);
+            if (this.unloaded) {
+              return;
+            }
             this.refreshTokenTimeout = setTimeout(() => {
               this.refreshToken();
             }, 1000 * 30);
@@ -955,6 +973,7 @@ class Viessmannapi extends utils.Adapter {
    */
   onUnload(callback) {
     try {
+      this.unloaded = true;
       this.setState('info.connection', false, true);
       clearTimeout(this.refreshTimeout);
       this.reLoginTimeout && clearTimeout(this.reLoginTimeout);
@@ -1047,6 +1066,9 @@ class Viessmannapi extends utils.Adapter {
           });
         // several commands in a row cause one refresh
         clearTimeout(this.refreshTimeout);
+        if (this.unloaded) {
+          return;
+        }
         this.refreshTimeout = setTimeout(async () => {
           await this.updateDevices();
         }, 10 * 1000);

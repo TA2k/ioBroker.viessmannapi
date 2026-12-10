@@ -325,6 +325,51 @@ describe('main.js', () => {
       }
     });
 
+    it('schedules no new login when the adapter stopped meanwhile', async () => {
+      const adapter = setup(() => {
+        adapter.onUnload(() => {});
+        throw Object.assign(new Error('ENOTFOUND'), { request: {} });
+      });
+      await adapter.connect();
+      expect(adapter.reLoginTimeout).to.equal(null);
+    });
+
+    it('starts no timer and no further request once the adapter stopped', async () => {
+      const adapter = setup((req) => {
+        if (req.url.endsWith('/authorize')) {
+          throw Object.assign(new Error('ECONNREFUSED'), { request: { _currentUrl: 'http://localhost:4200/?code=c' } });
+        }
+        if (req.url.endsWith('/token')) {
+          if (adapter.unloaded) {
+            throw httpError(503);
+          }
+          return { access_token: 'a', refresh_token: 'r', expires_in: 3600 };
+        }
+        if (req.url.includes('/equipment/installations')) {
+          return { data: [installation(1, [gateway('g1')])] };
+        }
+        if (req.method === 'post') {
+          return { data: {} };
+        }
+        // stopped while the first feature request is running, which then answers 401
+        adapter.onUnload(() => {});
+        throw httpError(401);
+      });
+      adapter.config = { gatewayIndex: 1 };
+      await adapter.connect();
+      expect(adapter.requests.filter((r) => r.url.includes('/events'))).to.have.length(0);
+      expect(adapter.updateInterval).to.equal(null);
+      expect(adapter.refreshTokenTimeout).to.equal(null);
+
+      await adapter.refreshToken();
+      expect(adapter.reLoginTimeout).to.equal(null);
+
+      adapter.objects['1.0.features.x.commands.c.setValue'] = { common: { param: 'value' } };
+      adapter.states['1.0.features.x.commands.c.uri'] = { val: 'https://api.viessmann-climatesolutions.com/iot/v2/features/x/commands/c' };
+      await adapter.onStateChange('viessmannapi.0.1.0.features.x.commands.c.setValue', { val: 1, ack: false });
+      expect(adapter.refreshTimeout).to.equal(undefined);
+    });
+
     it('logs neither the auth code nor the tokens', async () => {
       const adapter = setup((req) => {
         if (req.url.endsWith('/authorize')) {
