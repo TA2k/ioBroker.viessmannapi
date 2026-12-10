@@ -21,7 +21,6 @@
 // The adapter-core module gives you access to the core ioBroker functions
 // you need to create an adapter
 const utils = require('@iobroker/adapter-core');
-const rax = require('retry-axios');
 const axios = require('axios');
 const crypto = require('crypto');
 const qs = require('qs');
@@ -49,13 +48,6 @@ class Viessmannapi extends utils.Adapter {
     this.installationArray = [];
     this.userAgent = 'ioBroker 2.0.4';
     this.requestClient = axios.create({ timeout: 30 * 1000 });
-    this.requestClient.defaults.raxConfig = {
-      // @ts-expect-error retry-axios expects the axios instance here
-      instance: this.requestClient,
-      statusCodesToRetry: [[500, 599]],
-      httpMethodsToRetry: ['POST'],
-    };
-    // const interceptorId = rax.attach(this.requestClient);
     this.updateInterval = null;
     this.eventInterval = null;
     this.reLoginTimeout = null;
@@ -1023,26 +1015,11 @@ class Viessmannapi extends utils.Adapter {
           'User-Agent': this.userAgent,
           Authorization: 'Bearer ' + this.session.access_token,
         };
-        // @ts-expect-error raxConfig is added by retry-axios, not part of the axios config type
         await this.requestClient({
           method: 'post',
           url: String(uriState.val),
           headers: headers,
           data: data,
-          raxConfig: {
-            retry: 5,
-            noResponseRetries: 2,
-            retryDelay: 5000,
-            backoffType: 'static',
-            statusCodesToRetry: [[500, 599]],
-            onRetryAttempt: (error) => {
-              const cfg = rax.getConfig(error);
-              if (error.response) {
-                this.log.error(JSON.stringify(error.response.data));
-              }
-              cfg && this.log.info(`Retry attempt #${cfg.currentRetryAttempt}`);
-            },
-          },
         })
           .then((res) => {
             this.log.debug(JSON.stringify(res.data));
