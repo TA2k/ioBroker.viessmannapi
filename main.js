@@ -48,7 +48,7 @@ class Viessmannapi extends utils.Adapter {
     this.on('unload', this.onUnload.bind(this));
     this.installationArray = [];
     this.userAgent = 'ioBroker 2.0.4';
-    this.requestClient = axios.create();
+    this.requestClient = axios.create({ timeout: 30 * 1000 });
     this.requestClient.defaults.raxConfig = {
       // @ts-expect-error retry-axios expects the axios instance here
       instance: this.requestClient,
