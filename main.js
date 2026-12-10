@@ -609,7 +609,8 @@ class Viessmannapi extends utils.Adapter {
               if (keys.length === 1) {
                 data = res.data[keys[0]];
               }
-              if (data.length === 1) {
+              // a list with a single feature stays a list, so it is stored under its name and the filters apply
+              if (data.length === 1 && !(data[0] && data[0].feature)) {
                 data = data[0];
               }
               // All feature names of the response, needed to clean up objects of filtered features

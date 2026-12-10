@@ -653,4 +653,30 @@ describe('main.js', () => {
       expect(former.requests).to.have.length(1);
     });
   });
+
+  describe('response with a single element', () => {
+    const feature = { feature: 'device.serial', isEnabled: true, properties: { value: { type: 'string', value: 'ABC' } }, commands: {} };
+    const poll = async (answer, config = {}) => {
+      const adapter = setup(() => answer);
+      adapter.installationArray = [installation(1, [gateway('g1')])];
+      adapter.gateWayIndexOject = { 1: 1 };
+      adapter.config = config;
+      const extracted = [];
+      adapter.extractKeys = (_adapter, path, element, preferedArrayName) => extracted.push([path, element, preferedArrayName]);
+      await adapter.updateDevices();
+      return extracted;
+    };
+
+    it('stores a single feature under its name', async () => {
+      expect(await poll({ data: [feature] })).to.deep.equal([['1.0.features', [feature], 'feature']]);
+    });
+
+    it('drops a single blocked feature', async () => {
+      expect(await poll({ data: [feature] }, { featureBlocklist: 'device.*' })).to.deep.equal([['1.0.features', [], 'feature']]);
+    });
+
+    it('still unwraps a single element that is no feature', async () => {
+      expect(await poll({ data: [{ value: 1 }] })).to.deep.equal([['1.0.features', { value: 1 }, 'feature']]);
+    });
+  });
 });
