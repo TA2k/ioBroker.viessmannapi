@@ -41,6 +41,9 @@ const gateway = (serial, deviceIds = ['0']) => ({
   devices: deviceIds.map((id) => ({ id, gatewaySerial: serial, roles: ['type:boiler'], modelId: 'm' })),
 });
 const httpError = (status, data = {}) => Object.assign(new Error('HTTP ' + status), { response: { status, data } });
+// shaped like a real AxiosError of a request that got no answer (timeout, DNS, reset)
+const timeoutError = () =>
+  Object.assign(new Error('timeout of 30000ms exceeded'), { isAxiosError: true, code: 'ECONNABORTED', request: {} });
 
 /**
  * Creates an adapter whose API answers come from the given handler
@@ -568,6 +571,57 @@ describe('main.js', () => {
       expect(adapter.logs.filter((l) => l.startsWith('info: Device gateway'))).to.have.length(1);
       await adapter.updateDevices();
       expect(adapter.requests.filter((r) => r.url.includes('/features'))).to.have.length(1);
+    });
+  });
+
+  describe('request without an answer', () => {
+    const polling = (handler) => {
+      const adapter = setup(handler);
+      adapter.config = { gatewayIndex: 1 };
+      adapter.installationArray = [installation(1, [gateway('g1')])];
+      adapter.gateWayIndexOject = { 1: 1 };
+      return adapter;
+    };
+    const noErrors = (adapter) => expect(adapter.logs.filter((l) => l.startsWith('error'))).to.deep.equal([]);
+
+    it('logs one info line for a feature poll that timed out', async () => {
+      const adapter = polling(() => {
+        throw timeoutError();
+      });
+      await adapter.updateDevices();
+      noErrors(adapter);
+      expect(adapter.logs.filter((l) => l.startsWith('info'))).to.deep.equal([
+        'info: Viessmann API did not answer 1.0.features (timeout of 30000ms exceeded), next try at the next poll',
+      ]);
+    });
+
+    it('logs one info line for events that timed out', async () => {
+      const adapter = polling(() => {
+        throw timeoutError();
+      });
+      await adapter.getEvents();
+      noErrors(adapter);
+      expect(adapter.logs.filter((l) => l.startsWith('info'))).to.have.length(1);
+    });
+
+    it('still logs an error thrown while processing the answer', async () => {
+      const adapter = polling(() => ({ data: [] }));
+      adapter.extractKeys = () => {
+        throw new TypeError('boom');
+      };
+      await adapter.updateDevices();
+      expect(adapter.logs.filter((l) => l.startsWith('error'))).to.include('error: TypeError: boom');
+    });
+
+    it('keeps info.connection when the hourly status refresh timed out', async () => {
+      const adapter = polling(() => {
+        throw timeoutError();
+      });
+      adapter.states['info.connection'] = { val: true, ack: true };
+      await adapter.getDeviceIds(true);
+      noErrors(adapter);
+      expect(adapter.logs.filter((l) => l.startsWith('info'))).to.have.length(1);
+      expect(adapter.states['info.connection'].val).to.equal(true);
     });
   });
 

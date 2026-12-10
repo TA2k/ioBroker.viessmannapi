@@ -430,6 +430,10 @@ class Viessmannapi extends utils.Adapter {
           this.log.debug('Installation states: 401, the token is refreshed by the poll');
           return;
         }
+        if (statusOnly && error.request && !error.response) {
+          this.log.info('Viessmann API did not answer the installation states (' + (error.message || error.code) + '), next try in an hour');
+          return;
+        }
         statusOnly || this.setState('info.connection', false, true);
         if (this.handleRateLimit(error)) {
           return;
@@ -685,6 +689,10 @@ class Viessmannapi extends utils.Adapter {
                 );
                 return;
               }
+              if (error.request && !error.response) {
+                this.log.info('Viessmann API did not answer ' + installation.id + '.' + device.id + '.' + element.path + ' (' + (error.message || error.code) + '), next try at the next poll');
+                return;
+              }
               this.log.error(url);
               this.log.error(error);
               error.response && this.log.error(JSON.stringify(error.response.data));
@@ -906,6 +914,10 @@ class Viessmannapi extends utils.Adapter {
           }
           if (error.response && error.response.status === 504) {
             this.log.info('Viessmann API is not available please try again later');
+          }
+          if (error.request && !error.response) {
+            this.log.info('Viessmann API did not answer the events (' + (error.message || error.code) + '), next try at the next poll');
+            return;
           }
           this.log.error('Receiving Events');
           this.log.error(error);
