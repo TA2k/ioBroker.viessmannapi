@@ -82,7 +82,7 @@
                     "min": 0.5,
                     "step": 0.5,
                     "label": "Update interval in minutes",
-                    "help": "Every update costs one API call per device. The free Viessmann plan allows 1450 calls per day.",
+                    "help": "Every update costs one API call per device. The free Viessmann plan allows 1450 calls per day. In addition, the adapter requests the installation list once an hour to refresh the installation status (aggregatedStatus); this is skipped when all regular requests including the events would exceed 1400 per day.",
                     "tooltip": "Example: one device every 2 minutes = 720 calls per day. The minimum is 0.5 minutes.",
                     "xs": 12,
                     "sm": 8,

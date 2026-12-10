@@ -20,8 +20,7 @@
     "@iobroker/adapter-core": "^3.4.3",
     "axios": "^1.18.1",
     "json-bigint": "^1.0.0",
-    "qs": "^6.15.3",
-    "retry-axios": "^4.0.3"
+    "qs": "^6.15.3"
   },
   "devDependencies": {
     "@alcalzone/release-script": "^5.2.1",
