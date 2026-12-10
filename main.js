@@ -26,7 +26,7 @@ const axios = require('axios');
 const crypto = require('crypto');
 const qs = require('qs');
 const { extractKeys } = require('./lib/extractKeys');
-const { parseCommandValue } = require('./lib/commandValue');
+const { buildCommandData } = require('./lib/commandValue');
 const { rateLimitReset } = require('./lib/rateLimit');
 
 // Keys of a feature that only describe it and never carry a value (see option "skipMetadata")
@@ -930,29 +930,10 @@ class Viessmannapi extends utils.Adapter {
           return;
         }
 
-        /** @type {Record<string, any>} */
-        const data = {};
-
-        const param = idState.common.param;
-        if (param) {
-          if (typeof param !== 'object' || !Array.isArray(param)) {
-            data[param] = parseCommandValue(state.val);
-          } else {
-            try {
-              const stateval = JSON.parse(String(state.val));
-              for (const entry of param) {
-                if (typeof stateval[entry.param] !== 'undefined') {
-                  data[entry.param] = stateval[entry.param];
-                  if (!isNaN(data[entry.param])) {
-                    data[entry.param] = Number(data[entry.param]);
-                  }
-                }
-              }
-            } catch (error) {
-              this.log.error(String(error));
-              this.log.info(`Please use a valid JSON: {"slope": x, "shift": y}`);
-            }
-          }
+        const data = buildCommandData(idState.common.param, state.val);
+        if (!data) {
+          this.log.error('Command not sent: ' + id + ' needs a JSON object, e.g. {"slope": 1.4, "shift": 0}');
+          return;
         }
 
         if (!uriState || !uriState.val) {
