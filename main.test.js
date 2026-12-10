@@ -370,6 +370,13 @@ describe('main.js', () => {
       expect(adapter.refreshTimeout).to.equal(undefined);
     });
 
+    it('keeps the refresh token when the refresh answer carries none', async () => {
+      const adapter = setup(() => ({ access_token: 'new', expires_in: 3600 }));
+      adapter.session = { access_token: 'old', refresh_token: 'r', expires_in: 3600 };
+      await adapter.refreshToken();
+      expect(adapter.session).to.deep.equal({ access_token: 'new', refresh_token: 'r', expires_in: 3600 });
+    });
+
     it('logs neither the auth code nor the tokens', async () => {
       const adapter = setup((req) => {
         if (req.url.endsWith('/authorize')) {

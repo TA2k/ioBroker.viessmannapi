@@ -926,7 +926,7 @@ class Viessmannapi extends utils.Adapter {
     })
       .then((res) => {
         this.log.debug('Token received, expires in ' + res.data.expires_in + ' s'); // never log the tokens
-        this.session = res.data;
+        this.session = { ...this.session, ...res.data }; // keeps the refresh token if the answer carries none
         this.rejectionLogged = false;
         this.setState('info.connection', this.installationArray.length > 0, true);
         return res.data;
