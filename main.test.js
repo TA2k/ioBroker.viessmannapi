@@ -586,4 +586,53 @@ describe('main.js', () => {
       expect(adapter.states['info.disabledCleanupDone'].val).to.equal(true);
     });
   });
+
+  describe('commands', () => {
+    const id = 'viessmannapi.0.1.0.features.x.commands.c.setValue';
+    const command = (answer, uri = 'https://api.viessmann-climatesolutions.com/iot/v2/features/x/commands/c') => {
+      const adapter = setup(answer);
+      adapter.objects['1.0.features.x.commands.c.setValue'] = { common: { param: 'value' } };
+      adapter.states['1.0.features.x.commands.c.uri'] = { val: uri };
+      return adapter;
+    };
+    const send = async (adapter) => {
+      adapter.states[id] = { val: 5, ack: false };
+      await adapter.onStateChange(id, { val: 5, ack: false });
+      clearTimeout(adapter.refreshTimeout);
+    };
+
+    it('acknowledges setValue when the API executed the command', async () => {
+      for (const success of [true, 'True', undefined]) {
+        const adapter = command(() => ({ data: { success, message: null, reason: null } }));
+        await send(adapter);
+        expect(adapter.states[id]).to.deep.equal({ val: 5, ack: true });
+      }
+    });
+
+    it('leaves setValue unacknowledged when the command failed', async () => {
+      for (const success of [false, 'false', 'False']) {
+        const rejected = command(() => ({ data: { success, reason: 'COMMAND_EXECUTION_FAILED' } }));
+        await send(rejected);
+        expect(rejected.states[id]).to.deep.equal({ val: 5, ack: false });
+      }
+      const failed = command(() => {
+        throw httpError(400, { message: 'bad value' });
+      });
+      await send(failed);
+      expect(failed.states[id]).to.deep.equal({ val: 5, ack: false });
+    });
+
+    it('does not acknowledge an older command over a newer value', async () => {
+      let answer21 = () => {};
+      const adapter = command(() => new Promise((resolve) => (answer21 = resolve)));
+      adapter.states[id] = { val: 21, ack: false };
+      const sending = adapter.onStateChange(id, { val: 21, ack: false });
+      adapter.states[id] = { val: 22, ack: false };
+      await new Promise((resolve) => setImmediate(resolve));
+      answer21({ data: { success: 'True' } });
+      await sending;
+      clearTimeout(adapter.refreshTimeout);
+      expect(adapter.states[id]).to.deep.equal({ val: 22, ack: false });
+    });
+  });
 });

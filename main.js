@@ -1040,8 +1040,19 @@ class Viessmannapi extends utils.Adapter {
           headers: headers,
           data: data,
         })
-          .then((res) => {
+          .then(async (res) => {
             this.log.debug(JSON.stringify(res.data));
+            // the API documents success as the string "True"
+            const success = res.data && res.data.data && res.data.data.success;
+            if (success === false || String(success).toLowerCase() === 'false') {
+              this.log.warn('Command not executed: ' + id + ' ' + JSON.stringify(res.data.data));
+              return res.data;
+            }
+            // confirm the command, unless a newer value was written meanwhile; on failure setValue stays unacknowledged
+            const current = await this.getStateAsync(id);
+            if (current && current.val === state.val && !current.ack) {
+              this.setState(id, state.val, true);
+            }
             return res.data;
           })
           .catch((error) => {
