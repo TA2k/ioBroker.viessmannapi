@@ -64,6 +64,9 @@ class Viessmannapi extends utils.Adapter {
     this.session = {};
     this.rangeMapSupport = {};
     this.gateWayIndexOject = {};
+    // an empty installation list is fetched again from this time (ms) on
+    this.installationRetryAt = 0;
+    this.eventsInitialized = false;
   }
 
   /**
@@ -134,19 +137,13 @@ class Viessmannapi extends utils.Adapter {
 
     await this.login();
     if (this.session.access_token) {
-      await this.getDeviceIds();
+      // updateDevices fetches the installations first
       await this.updateDevices(true);
-      if (this.config.disableEvents) {
-        if (this.config.deleteFiltered) {
-          for (const installation of this.installationArray) {
-            await this.deleteObjects(installation.id + '.events');
-          }
-        }
-      } else {
-        await this.getEvents();
-      }
+      await this.initEvents();
       this.updateInterval = setInterval(async () => {
         await this.updateDevices();
+        // the installations may only be known since this poll
+        await this.initEvents();
       }, this.config.interval * 60 * 1000);
 
       if (!this.config.disableEvents) {
@@ -158,6 +155,24 @@ class Viessmannapi extends utils.Adapter {
       this.refreshTokenInterval = setInterval(() => {
         this.refreshToken();
       }, (this.session.expires_in - 100) * 1000);
+    }
+  }
+  /**
+   * Once, as soon as the installations are known: reads the events, or removes their objects when events are disabled
+   */
+  async initEvents() {
+    if (this.eventsInitialized || this.installationArray.length === 0) {
+      return;
+    }
+    this.eventsInitialized = true;
+    if (this.config.disableEvents) {
+      if (this.config.deleteFiltered) {
+        for (const installation of this.installationArray) {
+          await this.deleteObjects(installation.id + '.events');
+        }
+      }
+    } else {
+      await this.getEvents();
     }
   }
   async login() {
@@ -231,7 +246,7 @@ class Viessmannapi extends utils.Adapter {
       .then((res) => {
         this.log.debug(JSON.stringify(res.data));
         this.session = res.data;
-        this.setState('info.connection', true, true);
+        this.setState('info.connection', this.installationArray.length > 0, true);
         return res.data;
       })
       .catch((error) => {
@@ -262,6 +277,7 @@ class Viessmannapi extends utils.Adapter {
         this.log.debug(JSON.stringify(res.data));
         if (res.data.data && res.data.data.length > 0) {
           this.installationArray = res.data.data;
+          this.setState('info.connection', true, true);
           this.log.info(this.installationArray.length + ' installations found.');
           for (const installation of this.installationArray) {
             const installationId = installation.id.toString();
@@ -276,10 +292,15 @@ class Viessmannapi extends utils.Adapter {
             this.extractKeys(this, installationId, installation, null, true);
           }
         } else {
-          this.log.info('No installation found. Please connect your device with your Viessmann account');
+          // an empty list is asked for again once an hour, not on every poll
+          if (!this.installationRetryAt) {
+            this.log.info('No installation found. Please connect your device with your Viessmann account');
+          }
+          this.installationRetryAt = Date.now() + 60 * 60 * 1000;
         }
       })
       .catch((error) => {
+        this.setState('info.connection', false, true);
         this.log.error(error);
         if (error.response && error.response.status === 429) {
           this.log.info('Rate limit reached. Will be reseted next day 02:00');
@@ -365,6 +386,12 @@ class Viessmannapi extends utils.Adapter {
       Authorization: 'Bearer ' + this.session.access_token,
     };
 
+    if (this.installationArray.length === 0 && Date.now() >= this.installationRetryAt) {
+      // at start or after a failed fetch: without installations nothing could be polled
+      await this.getDeviceIds();
+      // first successful fetch: read all devices once, as at start
+      ignoreFilter = true;
+    }
     for (const installation of this.installationArray) {
       const currentGatewayIndex = this.gateWayIndexOject[installation.id.toString()];
       if (!installation['gateways'][currentGatewayIndex - 1]) {
@@ -722,7 +749,7 @@ class Viessmannapi extends utils.Adapter {
       .then((res) => {
         this.log.debug(JSON.stringify(res.data));
         this.session = res.data;
-        this.setState('info.connection', true, true);
+        this.setState('info.connection', this.installationArray.length > 0, true);
         return res.data;
       })
       .catch((error) => {
