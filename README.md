@@ -133,6 +133,8 @@ Hinweise:
 ## Changelog
 ### **WORK IN PROGRESS**
 
+- fix: no warning on every poll when the API changes the shape of a value (#145, #146): `null` is no longer written into a channel created for a former object, a single value replaces such a channel by a state, a `common.type` that is missing or does not fit the value is corrected (`mixed` if it keeps changing)
+- fix: numbers with 16-17 significant digits (e.g. `1566.1000000000001`) are no longer stored as strings
 - fix: commands with a single object parameter (e.g. `setSchedule`) now send the JSON written to `setValue` as an object instead of a string; boolean parameters are no longer sent as 1/0
 
 ### 2.6.0 (2026-11-24)
@@ -168,11 +170,13 @@ Hinweise:
 
 - (TA2k) Fix Login flow
 
+[Older changelogs can be found there](CHANGELOG_OLD.md)
+
 ## License
 
 MIT License
 
-Copyright (c) 2023-2030 TA2k <tombox2020@gmail.com>
+Copyright (c) 2023-2026 TA2k <tombox2020@gmail.com>
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
