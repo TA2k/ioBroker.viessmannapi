@@ -5,7 +5,16 @@
     "news": {
       "2.6.0": {
         "en": "optional filters to reduce the number of objects: feature blocklist, skip metadata states, disable events, delete filtered objects; new settings page (jsonConfig) with grouped options and help texts",
-        "de": "Optionale Filter zur Reduzierung der Objekte: Feature-Ausschlussliste, Metadaten-Datenpunkte weglassen, Events abschalten, gefilterte Objekte löschen; neue Einstellungsseite (jsonConfig) mit gruppierten Optionen und Hilfetexten"
+        "de": "Optionale Filter zur Reduzierung der Objekte: Feature-Ausschlussliste, Metadaten-Datenpunkte weglassen, Events abschalten, gefilterte Objekte löschen; neue Einstellungsseite (jsonConfig) mit gruppierten Optionen und Hilfetexten",
+        "ru": "необязательные фильтры для уменьшения количества объектов: список исключённых функций, пропуск состояний метаданных, отключение событий, удаление отфильтрованных объектов; новая страница настроек (jsonConfig) со сгруппированными параметрами и текстами справки",
+        "pt": "filtros opcionais para reduzir o número de objetos: lista de bloqueio de funcionalidades, ignorar estados de metadados, desativar eventos, eliminar objetos filtrados; nova página de configurações (jsonConfig) com opções agrupadas e textos de ajuda",
+        "nl": "optionele filters om het aantal objecten te verminderen: blokkeerlijst voor features, metadata-states overslaan, events uitschakelen, gefilterde objecten verwijderen; nieuwe instellingenpagina (jsonConfig) met gegroepeerde opties en helpteksten",
+        "fr": "filtres optionnels pour réduire le nombre d'objets : liste de blocage des fonctionnalités, ignorer les états de métadonnées, désactiver les événements, supprimer les objets filtrés ; nouvelle page de paramètres (jsonConfig) avec options groupées et textes d'aide",
+        "it": "filtri opzionali per ridurre il numero di oggetti: blocklist delle funzionalità, salta gli stati dei metadati, disattiva gli eventi, elimina gli oggetti filtrati; nuova pagina delle impostazioni (jsonConfig) con opzioni raggruppate e testi di aiuto",
+        "es": "filtros opcionales para reducir el número de objetos: lista de bloqueo de funciones, omitir estados de metadatos, desactivar eventos, eliminar objetos filtrados; nueva página de configuración (jsonConfig) con opciones agrupadas y textos de ayuda",
+        "pl": "opcjonalne filtry zmniejszające liczbę obiektów: lista blokowanych funkcji, pomijanie stanów metadanych, wyłączanie zdarzeń, usuwanie odfiltrowanych obiektów; nowa strona ustawień (jsonConfig) z pogrupowanymi opcjami i tekstami pomocy",
+        "uk": "необов'язкові фільтри для зменшення кількості об'єктів: список виключених функцій, пропуск станів метаданих, вимкнення подій, видалення відфільтрованих об'єктів; нова сторінка налаштувань (jsonConfig) зі згрупованими параметрами та довідковими текстами",
+        "zh-cn": "可选过滤器以减少对象数量：功能阻止列表、跳过元数据状态、禁用事件、删除已过滤的对象；新的设置页面 (jsonConfig)，包含分组选项和帮助文本"
       },
       "2.5.0": {
         "en": "reduce unused states",
@@ -84,14 +93,6 @@
         "pl": "Aktualizacja do nowego Viessmann api",
         "uk": "Update to new viessmann api",
         "zh-cn": "更新到新 Viessmann api"
-      },
-      "2.4.0": {
-        "en": "Add allow list to prevent rate limit with ViCare Einzelraumsteuerung",
-        "de": "Eine Allow-Liste hinzugefügt um das Ratelimit bei Aktivierung der ViCare Einzelraumsteuerung zu verhindern"
-      },
-      "2.3.2": {
-        "en": "Fix Login flow",
-        "de": "Login Flow gefixt"
       }
     },
     "titleLang": {
@@ -104,6 +105,7 @@
       "it": "Viessmannapi",
       "es": "Viessmannapi",
       "pl": "Viessmannapi",
+      "uk": "Viessmannapi",
       "zh-cn": "Viessmannapi"
     },
     "desc": {
@@ -116,6 +118,7 @@
       "it": "Adattatore per dispositivi Viessmannapi con Vitoconnect Box",
       "es": "Adaptador para dispositivos Viessmannapi con Vitoconnect Box",
       "pl": "Adapter do urządzeń Viessmannapi z Vitoconnect Box",
+      "uk": "Адаптер для пристроїв Viessmannapi з Vitoconnect Box",
       "zh-cn": "带有 Vitoconnect 盒的 Viessmannapi 设备适配器"
     },
     "authors": ["TA2k <tombox2020@gmail.com>"],

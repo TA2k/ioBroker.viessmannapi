@@ -22,7 +22,7 @@
 // you need to create an adapter
 const utils = require('@iobroker/adapter-core');
 const axios = require('axios');
-const crypto = require('crypto');
+const crypto = require('node:crypto');
 const qs = require('qs');
 const { extractKeys } = require('./lib/extractKeys');
 const { buildCommandData } = require('./lib/commandValue');
