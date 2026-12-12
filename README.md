@@ -133,7 +133,7 @@ Notes:
 - If an option is switched off again, the adapter creates the data points again at its next start.
 
 ## Changelog
-### **WORK IN PROGRESS**
+### 2.6.1 (2026-12-12)
 
 - fix: no warning on every poll when the API changes the shape of a value (#145, #146): `null` is no longer written into a channel created for a former object, a single value replaces such a channel by a state, a `common.type` that is missing or does not fit the value is corrected (`mixed` if it keeps changing)
 - fix: numbers with 16-17 significant digits (e.g. `1566.1000000000001`) are no longer stored as strings
@@ -155,26 +155,6 @@ Notes:
 ### 2.4.4 (2025-12-16)
 
 - fix for depreacted endpoint
-
-### 2.4.3 (2025-08-10)
-
-- fix for new role preventing data update
-
-### 2.4.2 (2025-07-11)
-
-- change api host name
-
-### 2.4.1 (2025-03-31)
-
-- Update to new viessmann api
-
-### 2.4.0
-
-- Add allow list to prevent rate limit with ViCare Einzelraumsteuerung
-
-### 2.3.2
-
-- (TA2k) Fix Login flow
 
 [Older changelogs can be found there](CHANGELOG_OLD.md)
 
