@@ -133,6 +133,10 @@ Notes:
 - If an option is switched off again, the adapter creates the data points again at its next start.
 
 ## Changelog
+### **WORK IN PROGRESS**
+
+- (TA2k) Breaking: the adapter now requires Node.js 22 or newer, js-controller 6.0.11 or newer and admin 7.6.17 or newer.
+
 ### 2.6.1 (2026-12-12)
 
 - fix: no warning on every poll when the API changes the shape of a value (#145, #146): `null` is no longer written into a channel created for a former object, a single value replaces such a channel by a state, a `common.type` that is missing or does not fit the value is corrected (`mixed` if it keeps changing)
