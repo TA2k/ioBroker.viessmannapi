@@ -133,7 +133,7 @@ Notes:
 - If an option is switched off again, the adapter creates the data points again at its next start.
 
 ## Changelog
-### **WORK IN PROGRESS**
+### 2.6.2 (2026-12-13)
 
 - the adapter now requires Node.js 22 or newer, js-controller 6.0.11 or newer and admin 7.6.17 or newer.
 - fix: errors while writing objects/states (e.g. a DB call failing, unexpected array elements) are logged with the state id and no longer crash the adapter
@@ -172,10 +172,6 @@ Notes:
 ### 2.4.5 (2026-05-01)
 
 - remove logbook from objects
-
-### 2.4.4 (2025-12-16)
-
-- fix for depreacted endpoint
 
 [Older changelogs can be found there](CHANGELOG_OLD.md)
 
