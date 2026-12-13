@@ -29,10 +29,15 @@ class FakeAdapter {
     return this.objects[id] || null;
   }
   async setObjectNotExistsAsync() {}
+  // the instance object: native settings written by the adapter
+  async extendForeignObjectAsync(id, obj) {
+    this.instanceWrites = [...(this.instanceWrites || []), [id, obj]];
+  }
   async getObjectViewAsync(_design, type, params) {
     const rows = Object.keys(this.objects)
       .map((id) => ({ id: this.namespace + '.' + id, value: this.objects[id] }))
-      .filter((row) => row.value.type === type && row.id >= params.startkey && row.id <= params.endkey);
+      .filter((row) => (type === 'custom' ? row.value.common && row.value.common.custom : row.value.type === type))
+      .filter((row) => row.id >= params.startkey && row.id <= params.endkey);
     return { rows };
   }
 }
@@ -456,7 +461,7 @@ describe('main.js', () => {
       expect(before.created).to.deep.equal(['1:device', '1.0:device', '1.0.general:channel']);
       expect(before.extracted).to.deep.equal(['1', '1.0.general', '1.0.features', '1.events']);
       expect(infoAndWarn(before)).to.deep.equal([
-        'info: Data point ids <installation>.<device>, detected',
+        'info: Data point ids <installation>.<device>, detected and stored in the settings',
         'info: 1 installations found.',
         'info: Installation inst1 created',
         'info: Found 2 gateways for installation for installation 1',
@@ -467,6 +472,7 @@ describe('main.js', () => {
       expect(empty.created).to.deep.equal(before.created);
       expect(empty.extracted).to.deep.equal(before.extracted);
       expect(empty.logs).to.deep.equal(before.logs);
+      expect(before.instanceWrites).to.deep.equal([['system.adapter.viessmannapi.0', { native: { idLayout: 'legacy' } }]]);
     });
 
     it('neither requests nor creates an installation that is not selected', async () => {
@@ -503,18 +509,18 @@ describe('main.js', () => {
       expect(adapter.extracted).to.deep.equal(['1', '1.gA.0.general', '1.0.general', '1.gA.0.features', '1.0.features', '1.events']);
     });
 
-    it('writes <installation>.<device> with no other gateway when the legacy gateway is offline at start', async () => {
+    it('reads the legacy gateway at <installation>.<device> also when it is offline at start', async () => {
       const adapter = await start({ gatewayIndex: 1, gateways: ['1:gA', '1:gB'], legacyGateways: ['1:gA'], idLayout: 'legacy' }, () => {
         const inst = twoGateways();
         inst.gateways[0].aggregatedStatus = 'Offline';
         return { data: [inst] };
       });
-      expect(polled(adapter)).to.deep.equal([featureUrl('gB')]);
-      expect(adapter.extracted).to.deep.equal(['1', '1.gB.0.general', '1.gB.0.features', '1.events']);
-      expect(adapter.created.filter((id) => id.startsWith('1.0'))).to.deep.equal([]);
-      expect(infoAndWarn(adapter).filter((l) => l.includes('1:gA'))).to.deep.equal(['info: Gateway 1:gA is offline, not read until the next start']);
+      expect(polled(adapter)).to.deep.equal([featureUrl('gA'), featureUrl('gB')]);
+      expect(adapter.extracted).to.deep.equal(['1', '1.0.general', '1.gB.0.general', '1.0.features', '1.gB.0.features', '1.events']);
+      expect(infoAndWarn(adapter).filter((l) => l.includes('gA'))).to.deep.equal([
+        'info: Gateway 1:gA is offline, read anyway: its values update once it answers',
+      ]);
       await adapter.updateDevices();
-      expect(adapter.extracted.filter((id) => id.startsWith('1.0'))).to.deep.equal([]);
       expect(adapter.logs.filter((l) => l.includes('1:gA'))).to.have.length(1);
     });
 
@@ -551,13 +557,15 @@ describe('main.js', () => {
       expect(none.logs.filter((l) => l.includes('Installation 9'))).to.have.length(1);
     });
 
-    it('uses the first of several legacy gateways of one installation and warns once', async () => {
-      const adapter = await start({ gatewayIndex: 1, gateways: ['1:gA', '1:gB'], legacyGateways: ['1:gB', '1:gA'], idLayout: 'legacy' });
-      expect(adapter.extracted).to.deep.equal(['1', '1.gA.0.general', '1.0.general', '1.gA.0.features', '1.0.features', '1.events']);
-      await adapter.updateDevices();
-      expect(adapter.logs.filter((l) => l.startsWith('warn'))).to.deep.equal([
-        'warn: Several gateways of installation 1 keep their previous data points, only 1:gB does; 1:gA is read below its serial',
-      ]);
+    it('uses the lowest of several legacy gateways of one installation, whatever their stored order, and warns once', async () => {
+      for (const legacyGateways of [['1:gB', '1:gA'], ['1:gA', '1:gB']]) {
+        const adapter = await start({ gatewayIndex: 1, gateways: ['1:gA', '1:gB'], legacyGateways, idLayout: 'legacy' });
+        expect(adapter.extracted).to.deep.equal(['1', '1.0.general', '1.gB.0.general', '1.0.features', '1.gB.0.features', '1.events']);
+        await adapter.updateDevices();
+        expect(adapter.logs.filter((l) => l.startsWith('warn'))).to.deep.equal([
+          'warn: Several gateways of installation 1 keep their previous data points, only 1:gA does (the lowest value counts); 1:gB is read below its serial',
+        ]);
+      }
     });
 
     it('answers the lists of the settings page with all known installations and gateways', async () => {
@@ -668,7 +676,7 @@ describe('main.js', () => {
       expect(polled(adapter)).to.deep.equal(['gA']);
       expect(adapter.created).to.deep.equal(['1:device', '1.0:device', '1.0.general:channel']);
       expect(adapter.extracted).to.deep.equal(['1', '1.0.general', '1.0.features', '1.events']);
-      expect(layoutLines(adapter)).to.deep.equal(['info: Data point ids <installation>.<device>, detected']);
+      expect(layoutLines(adapter)).to.deep.equal(['info: Data point ids <installation>.<device>, detected and stored in the settings']);
     });
 
     it('uses the gateway serial on a new instance', async () => {
@@ -676,7 +684,7 @@ describe('main.js', () => {
       expect(polled(adapter)).to.deep.equal(['g1']);
       expect(adapter.created).to.deep.equal(['1:device', '1.g1:folder', '1.g1.0:device', '1.g1.0.general:channel']);
       expect(adapter.extracted).to.deep.equal(['1', '1.g1.0.general', '1.g1.0.features', '1.events']);
-      expect(layoutLines(adapter)).to.deep.equal(['info: Data point ids <installation>.<gatewaySerial>.<device>, detected']);
+      expect(layoutLines(adapter)).to.deep.equal(['info: Data point ids <installation>.<gatewaySerial>.<device>, detected and stored in the settings']);
       expect(adapter.logs.filter((l) => l.startsWith('warn'))).to.deep.equal([]);
     });
 
@@ -697,14 +705,14 @@ describe('main.js', () => {
       expect(adapter.regularRequestsPerDay()).to.equal(2 * 720 + 24);
     });
 
-    it('keeps the serial path of the other gateway when the first one is offline at start', async () => {
+    it('reads a gateway that is offline at start below its serial, the other one unchanged', async () => {
       const adapter = await start({ gatewayIndex: 1 }, () => {
         const inst = twoGateways();
         inst.gateways[0].aggregatedStatus = 'Offline';
         return { data: [inst] };
       });
-      expect(polled(adapter)).to.deep.equal(['gB']);
-      expect(adapter.extracted).to.deep.equal(['1', '1.gB.0.general', '1.gB.0.features', '1.events']);
+      expect(polled(adapter)).to.deep.equal(['gA', 'gB']);
+      expect(adapter.extracted).to.deep.equal(['1', '1.gA.0.general', '1.gB.0.general', '1.gA.0.features', '1.gB.0.features', '1.events']);
       expect(adapter.created.filter((id) => id.startsWith('1.0'))).to.deep.equal([]);
     });
 
@@ -786,7 +794,7 @@ describe('main.js', () => {
 
       fail = false;
       await adapter.updateDevices();
-      expect(lookups).to.deep.equal(['1.0']);
+      expect(lookups).to.deep.equal(['1.0', '1.0.general', '1.0.features']);
       expect(adapter.layout).to.equal('serial');
       expect(adapter.created).to.deep.equal(['1', '1.g1', '1.g1.0', '1.g1.0.general']);
       expect(adapter.logs.filter((l) => l.includes('Data point ids'))).to.have.length(1);
@@ -814,6 +822,109 @@ describe('main.js', () => {
       // devices at <installation>.<device> the API does not deliver now (another installation) keep the previous ids
       expect((await start({}, answer, { 5: { type: 'device' }, '5.0': { type: 'device' } })).layout).to.equal('legacy');
       expect((await start({}, answer, { 5: { type: 'device' }, '5.gX': { type: 'folder' } })).layout).to.equal('serial');
+    });
+
+    it('reads the only gateway of a new instance when it is offline at start, logging its errors once per streak', async () => {
+      let offline = true;
+      const adapter = await start({ gatewayIndex: 1, idLayout: 'serial' }, () => {
+        const inst = installation(1, [gateway('g1')]);
+        inst.gateways[0].aggregatedStatus = 'Offline';
+        return { data: [inst] };
+      });
+      expect(polled(adapter)).to.deep.equal(['g1']);
+      expect(adapter.created).to.deep.equal(['1:device', '1.g1:folder', '1.g1.0:device', '1.g1.0.general:channel']);
+      expect(adapter.logs.filter((l) => l.includes('offline'))).to.deep.equal([
+        'info: Gateway 1:g1 is offline, read anyway: its values update once it answers',
+      ]);
+      // the gateway does not answer: once per streak at info level, also for 502
+      adapter.requestClient = async (req) => {
+        adapter.requests.push(req);
+        if (offline) {
+          throw httpError(req.url.includes('/devices/0/') && adapter.requests.length % 2 ? 502 : 400, { errorType: 'DEVICE_COMMUNICATION_ERROR' });
+        }
+        return { data: { data: [{ feature: 'heating.x' }, { feature: 'heating.y' }] } };
+      };
+      adapter.extracted = [];
+      for (let poll = 0; poll < 4; poll++) {
+        await adapter.updateDevices();
+      }
+      expect(polled(adapter)).to.have.length(5);
+      const quiet = () => adapter.logs.filter((l) => !l.startsWith('debug') && !l.includes('Data point ids') && !l.includes('installation'));
+      expect(quiet().filter((l) => l.startsWith('warn') || l.startsWith('error'))).to.deep.equal([]);
+      expect(quiet().filter((l) => l.includes('Please check the connection'))).to.have.length(1);
+      expect(adapter.extracted).to.deep.equal([]);
+      // back online: the values arrive at the next poll, a new streak is logged again
+      offline = false;
+      await adapter.updateDevices();
+      expect(adapter.extracted).to.deep.equal(['1.g1.0.features']);
+      expect(adapter.logs.filter((l) => l.includes('answers again'))).to.deep.equal(['info: Gateway g1 answers again']);
+      offline = true;
+      await adapter.updateDevices();
+      await adapter.updateDevices();
+      expect(adapter.logs.filter((l) => l.includes('Please check the connection'))).to.have.length(2);
+    });
+
+    it('takes left-overs at <installation>.<x>.features or .general for the previous ids, not below a gateway folder', async () => {
+      const answer = answerOf(() => installation(1, [gateway('gA')]));
+      const custom = { common: { custom: { 'influxdb.0': { enabled: true } } }, type: 'state' };
+      // device objects deleted, channels of a device the API delivers left
+      expect((await start({}, answer, { '1.0.general': { type: 'channel' } })).layout).to.equal('legacy');
+      expect((await start({}, answer, { '1.0.features': { type: 'channel' } })).layout).to.equal('legacy');
+      // only a state with history settings left, also of a device or installation the API does not deliver now
+      expect((await start({}, answer, { '1.0.features.heating.x.properties.value.value': custom })).layout).to.equal('legacy');
+      expect((await start({}, answer, { '5.7.general.modelId': custom })).layout).to.equal('legacy');
+      // the same below a gateway folder is the serial layout
+      expect((await start({}, answer, { '1.gA.0.features.heating.x.properties.value.value': custom })).layout).to.equal('serial');
+      expect((await start({}, answer, { '1.gA.general': { type: 'channel' } })).layout).to.equal('serial');
+      expect((await start({}, answer, { '1.events.0.x': custom })).layout).to.equal('serial');
+    });
+
+    it('stores the detected layout once and uses it from then on without detecting again', async () => {
+      const first = await start({ gatewayIndex: 1, idLayout: '' }, undefined, existing);
+      expect(first.instanceWrites).to.deep.equal([['system.adapter.viessmannapi.0', { native: { idLayout: 'legacy' } }]]);
+      // the same run goes on with the layout the next run uses, so the restart by js-controller changes nothing
+      await first.updateDevices();
+      expect(first.instanceWrites).to.have.length(1);
+
+      const lookups = [];
+      const next = setup((req) => (req.url.includes('/equipment/installations') ? { data: [twoGateways()] } : { data: [] }));
+      next.config = { gatewayIndex: 1, idLayout: first.instanceWrites[0][1].native.idLayout };
+      next.created = [];
+      next.setObjectNotExistsAsync = async (id, obj) => next.created.push(id + ':' + obj.type);
+      next.extracted = [];
+      next.extractKeys = (_adapter, path) => next.extracted.push(path);
+      next.getObjectAsync = async (id) => (lookups.push(id), null);
+      next.getObjectViewAsync = async (_design, type) => (lookups.push(type), { rows: [] });
+      await next.updateDevices(true);
+      await next.getEvents();
+      // all device objects deleted meanwhile: the stored ids stay
+      expect(lookups).to.deep.equal([]);
+      expect(next.instanceWrites).to.equal(undefined);
+      expect(next.layout).to.equal('legacy');
+      expect(next.created).to.deep.equal(first.created);
+      expect(next.extracted).to.deep.equal(first.extracted.slice(0, next.extracted.length));
+      expect(next.requests).to.deep.equal(first.requests.slice(0, next.requests.length));
+      expect(layoutLines(next)).to.deep.equal(['info: Data point ids <installation>.<device>, set in the settings']);
+    });
+
+    it('goes on with the detected layout and warns once when the settings cannot be stored', async () => {
+      const adapter = setup((req) => (req.url.includes('/equipment/installations') ? { data: [installation(1, [gateway('g1')])] } : { data: [] }));
+      adapter.config = { gatewayIndex: 1, idLayout: '' };
+      let writes = 0;
+      adapter.extendForeignObjectAsync = async () => {
+        writes++;
+        throw new Error('permission denied');
+      };
+      await adapter.updateDevices(true);
+      await adapter.updateDevices();
+      await adapter.updateDevices();
+      expect(writes).to.equal(1);
+      expect(adapter.layout).to.equal('serial');
+      expect(adapter.requests.filter((r) => r.url.includes('/features'))).to.have.length(3);
+      expect(adapter.logs.filter((l) => l.startsWith('warn') || l.includes('Data point ids'))).to.deep.equal([
+        'info: Data point ids <installation>.<gatewaySerial>.<device>, detected',
+        'warn: Could not store the data point ids in the settings, they are detected again at the next start: Error: permission denied',
+      ]);
     });
 
     it('sends a command of a device below a serial to that gateway', async () => {
@@ -884,7 +995,7 @@ describe('main.js', () => {
       };
       let data = answer();
       const adapter = setup(() => data);
-      adapter.config = { gatewayIndex: 1 };
+      adapter.config = { gatewayIndex: 1, idLayout: 'legacy' };
       const extracted = [];
       adapter.extractKeys = (_adapter, path, element) => {
         if (!path.includes('.')) {
@@ -942,6 +1053,40 @@ describe('main.js', () => {
       expect(adapter.regularRequestsPerDay()).to.equal(1152 + 288 + 24);
       adapter.config = { interval: 5, eventInterval: 300 };
       expect(adapter.regularRequestsPerDay()).to.equal(576 + 4.8 + 24);
+    });
+
+    it('warns once at start when the regular requests exceed the daily limit, silent at or below it', async () => {
+      const start = async (config, gateways) => {
+        const adapter = setup((req) => (req.url.includes('/equipment/installations') ? { data: [installation(1, gateways)] } : { data: [] }));
+        adapter.config = config;
+        await adapter.updateDevices(true);
+        await adapter.updateDevices();
+        return adapter.logs.filter((l) => l.startsWith('warn'));
+      };
+      // 2 gateways, 3 devices, every 2 min: 3 * 720 + 4.8 events + 24
+      expect(await start({ interval: 2, eventInterval: 300, idLayout: 'serial' }, [gateway('gA', ['0', '1']), gateway('gB')])).to.deep.equal([
+        'warn: 3 devices polled every 2 min: about 2189 requests per day, more than the 1450 the Viessmann API allows. ' +
+          'Please set a longer interval or read fewer gateways or devices',
+      ]);
+      // upstream defaults: one device every 5 min
+      expect(await start({ gatewayIndex: 1, interval: 5, eventInterval: 300, idLayout: 'legacy' }, [gateway('g1')])).to.deep.equal([]);
+      // a gateway device is read at start only and does not count
+      const gw = gateway('g1', ['0', 'gateway']);
+      gw.devices[1].roles = ['type:gateway;VitoconnectOpto1'];
+      expect(await start({ gatewayIndex: 1, interval: 1, disableEvents: true, devicelist: '', idLayout: 'legacy' }, [gw])).to.have.length(1);
+
+      const edge = setup(() => ({}));
+      edge.installationArray = [installation(1, [gateway('g1')])];
+      for (const [perDay, warned] of [[1450, 0], [1450.01, 1]]) {
+        edge.budgetChecked = false;
+        edge.logs = [];
+        edge.regularRequestsPerDay = () => perDay;
+        edge.polledDeviceCount = () => 1;
+        edge.config = { interval: 1 };
+        edge.checkRequestBudget();
+        edge.checkRequestBudget();
+        expect(edge.logs.filter((l) => l.startsWith('warn'))).to.have.length(warned);
+      }
     });
 
     it('refreshes the installation states hourly only within the request budget', async () => {

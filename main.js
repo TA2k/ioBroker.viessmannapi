@@ -66,6 +66,8 @@ class Viessmannapi extends utils.Adapter {
     // id layout of the instance, decided once per start before the first device object (see decideLayout):
     // 'legacy' = <installation>.<device>, 'serial' = <installation>.<gatewaySerial>.<device>
     this.layout = '';
+    // serials of the gateways whose features request failed as unreachable, logged once per streak
+    this.unreachableGateways = {};
     // serials of the gateways extracted at start, per installation
     this.gatewaySerials = {};
     // an empty installation list is fetched again from this time (ms) on
@@ -429,9 +431,10 @@ class Viessmannapi extends utils.Adapter {
                 'Found ' + installation.gateways.length + ' gateways for installation for installation ' + installation.id,
               );
               this.log.debug(JSON.stringify(installation.gateways));
-              this.log.info('Filter out offline gateways.');
+              this.usesGatewayIndex() && this.log.info('Filter out offline gateways.');
             }
-            this.filterOfflineGateways(installation);
+            // gatewayIndex counts the online gateways; gateways chosen by serial are read online or not
+            this.usesGatewayIndex() && this.filterOfflineGateways(installation);
             this.gatewaySerials[installation.id] = installation.gateways.map((gateway) => gateway.serial);
             await this.setObjectNotExistsAsync(installationId, {
               type: 'device',
@@ -534,6 +537,7 @@ class Viessmannapi extends utils.Adapter {
         }
       }
     }
+    this.checkRequestBudget();
   }
   /**
    * Once per start, as soon as the API delivered installations and before the first device object is created:
@@ -544,40 +548,64 @@ class Viessmannapi extends utils.Adapter {
       return;
     }
     const setting = this.config.idLayout;
+    const ids = (layout) => (layout === 'serial' ? '<installation>.<gatewaySerial>.<device>' : '<installation>.<device>');
     if (setting === 'legacy' || setting === 'serial') {
       this.layout = setting;
-    } else {
-      this.layout = (await this.hasLegacyDevices()) ? 'legacy' : 'serial';
+      this.log.info('Data point ids ' + ids(setting) + ', set in the settings');
+      return;
     }
-    this.log.info(
-      'Data point ids ' +
-        (this.layout === 'serial' ? '<installation>.<gatewaySerial>.<device>' : '<installation>.<device>') +
-        (setting === this.layout ? ', set in the settings' : ', detected'),
-    );
+    this.layout = (await this.hasLegacyDevices()) ? 'legacy' : 'serial';
+    // stored once, so deleted objects later never switch the ids. js-controller restarts the instance after the
+    // write; this run goes on with the same layout, so what it creates and polls is what the next run does too
+    try {
+      await this.extendForeignObjectAsync('system.adapter.' + this.namespace, { native: { idLayout: this.layout } });
+      this.log.info('Data point ids ' + ids(this.layout) + ', detected and stored in the settings');
+    } catch (error) {
+      this.log.info('Data point ids ' + ids(this.layout) + ', detected');
+      this.log.warn('Could not store the data point ids in the settings, they are detected again at the next start: ' + error);
+    }
   }
   /**
-   * Tells if this instance has a device at <installation>.<device>, i.e. was used with the previous ids.
+   * Tells if this instance was used with the previous ids: a device at <installation>.<device>, or left-overs of one
+   * (<installation>.<x>.general / .features..., e.g. states with history settings) where x is no gateway folder.
    * A gateway folder <installation>.<serial> is no device, so it never counts.
+   * Bounded: 3 lookups per device the API delivers, plus the device objects and the objects with custom settings
+   * (history etc.) of the instance, never all of its objects.
    */
   async hasLegacyDevices() {
+    const gatewayFolders = new Set();
     // the devices of all gateways (also offline ones) of all installations the API delivers
     for (const installation of this.knownInstallations) {
       const deviceIds = new Set();
       for (const gateway of installation.gateways || []) {
+        gatewayFolders.add(installation.id + '.' + String(gateway.serial).replace(/[^\w-]/g, '_'));
         (gateway.devices || []).forEach((device) => deviceIds.add(String(device.id)));
       }
       for (const deviceId of deviceIds) {
-        const obj = await this.getObjectAsync(installation.id + '.' + deviceId);
+        const path = installation.id + '.' + deviceId;
+        const obj = await this.getObjectAsync(path);
         if (obj && obj.type === 'device') {
+          return true;
+        }
+        if (!gatewayFolders.has(path) && ((await this.getObjectAsync(path + '.general')) || (await this.getObjectAsync(path + '.features')))) {
           return true;
         }
       }
     }
     // none of them: any other device at <installation>.<device>, e.g. of an installation, gateway or device the API
     // does not deliver at the moment, also keeps the previous ids
+    const range = { startkey: this.namespace + '.', endkey: this.namespace + '.\u9999' };
     const depth = this.namespace.split('.').length + 2;
-    const view = await this.getObjectViewAsync('system', 'device', { startkey: this.namespace + '.', endkey: this.namespace + '.\u9999' });
-    return view.rows.some((row) => row.id.split('.').length === depth);
+    const view = await this.getObjectViewAsync('system', 'device', range);
+    if (view.rows.some((row) => row.id.split('.').length === depth)) {
+      return true;
+    }
+    // objects kept with their custom settings after the devices were deleted: <installation>.<x>.features|general...
+    const custom = await this.getObjectViewAsync('system', 'custom', range);
+    return custom.rows.some((row) => {
+      const parts = row.id.substring(this.namespace.length + 1).split('.');
+      return ['features', 'general'].includes(parts[2]) && !gatewayFolders.has(parts[0] + '.' + parts[1]);
+    });
   }
   /**
    * One gateway per installation, chosen by gatewayIndex: only with the previous ids and no gateways selected
@@ -588,8 +616,9 @@ class Viessmannapi extends utils.Adapter {
   /**
    * Gateways whose devices are read, with the object path of their devices. With gatewayIndex (see usesGatewayIndex)
    * the one at gatewayIndex under <installation>.<device>. Otherwise the selected gateways, with the ids with gateway serial
-   * and no selection all gateways, that were online at start: with the previous ids the legacy gateway of the installation
-   * under <installation>.<device>, all others under <installation>.<gatewaySerial>.<device>
+   * and no selection all gateways, online or not (an offline one is read like an online one, its answers are logged once,
+   * see updateDevices): with the previous ids the legacy gateway of the installation under <installation>.<device>,
+   * all others under <installation>.<gatewaySerial>.<device>
    * @param {Record<string, any>} installation
    * @returns {{gateway: Record<string, any>, path: string}[]}
    */
@@ -605,12 +634,12 @@ class Viessmannapi extends utils.Adapter {
     const values = selection.length > 0
       ? selection.filter((value) => value.startsWith(prefix))
       : installation.gateways.map((gateway) => prefix + gateway.serial).sort();
-    // the first listed legacy gateway of the installation owns <installation>.<device>, online or not
-    const legacy = this.layout === 'serial' ? undefined : this.listSetting('legacyGateways').find((value) => value.startsWith(prefix));
+    // of several legacy gateways of the installation the lowest value owns <installation>.<device>, whatever order admin stored
+    const legacy = this.layout === 'serial' ? undefined : this.listSetting('legacyGateways').sort().find((value) => value.startsWith(prefix));
     const polled = [];
     for (const value of values) {
       const serial = value.substring(prefix.length);
-      const gateway = installation.gateways.find((gateway) => String(gateway.serial) === serial && gateway.aggregatedStatus !== 'Offline');
+      const gateway = installation.gateways.find((gateway) => String(gateway.serial) === serial);
       if (gateway) {
         polled.push({ gateway, path: value === legacy ? installationId : installationId + '.' + serial.replace(/[^\w-]/g, '_') });
       }
@@ -635,7 +664,7 @@ class Viessmannapi extends utils.Adapter {
     return selection.length === 0 || selection.includes(String(installationId));
   }
   /**
-   * Once per start: tells which selected installations and gateways are not read
+   * Once per start: tells which selected installations and gateways are not read, and which read gateways are offline
    */
   checkSelection() {
     if (this.selectionChecked) {
@@ -655,17 +684,23 @@ class Viessmannapi extends utils.Adapter {
         this.log.info('Gateway ' + value + ' selected in the settings is not delivered by the API, ignored');
       } else if (!this.isInstallationSelected(installation.id)) {
         this.log.info('Gateway ' + value + ' is not read, its installation is not selected in the settings');
-      } else if (gateway.aggregatedStatus === 'Offline') {
-        this.log.info('Gateway ' + value + ' is offline, not read until the next start');
+      }
+    }
+    // gateways chosen by serial are read also when offline (gatewayIndex counts the online ones only)
+    for (const installation of this.usesGatewayIndex() ? [] : this.installationArray) {
+      for (const { gateway } of this.polledGateways(installation)) {
+        if (gateway.aggregatedStatus === 'Offline') {
+          this.log.info('Gateway ' + installation.id + ':' + gateway.serial + ' is offline, read anyway: its values update once it answers');
+        }
       }
     }
     const legacy = {};
-    for (const value of this.layout === 'serial' ? [] : this.listSetting('legacyGateways')) {
+    for (const value of this.layout === 'serial' ? [] : this.listSetting('legacyGateways').sort()) {
       const installationId = value.split(':')[0];
       if (legacy[installationId]) {
         this.log.warn(
           'Several gateways of installation ' + installationId + ' keep their previous data points, only ' + legacy[installationId] +
-            ' does; ' + value + ' is read below its serial',
+            ' does (the lowest value counts); ' + value + ' is read below its serial',
         );
       } else {
         legacy[installationId] = value;
@@ -697,6 +732,13 @@ class Viessmannapi extends utils.Adapter {
    * Requests per day of the regular timers: features of the polled devices, events and the hourly installation refresh
    */
   regularRequestsPerDay() {
+    const events = this.config.disableEvents ? 0 : (this.installationArray.length * 1440) / this.config.eventInterval;
+    return (this.polledDeviceCount() * 1440) / this.config.interval + events + 24;
+  }
+  /**
+   * Devices whose features are requested at every poll
+   */
+  polledDeviceCount() {
     const deviceList = this.config.devicelist ? this.config.devicelist.replace(/\s/g, '').split(',') : null;
     let devices = 0;
     for (const installation of this.installationArray) {
@@ -708,8 +750,23 @@ class Viessmannapi extends utils.Adapter {
         }
       }
     }
-    const events = this.config.disableEvents ? 0 : (this.installationArray.length * 1440) / this.config.eventInterval;
-    return (devices * 1440) / this.config.interval + events + 24;
+    return devices;
+  }
+  /**
+   * Once per start, as soon as the polled devices are known: warns when the regular requests exceed the daily limit
+   */
+  checkRequestBudget() {
+    if (this.budgetChecked || this.installationArray.length === 0) {
+      return;
+    }
+    this.budgetChecked = true;
+    const perDay = Math.ceil(this.regularRequestsPerDay());
+    if (this.regularRequestsPerDay() > 1450) {
+      this.log.warn(
+        `${this.polledDeviceCount()} devices polled every ${this.config.interval} min: about ${perDay} requests per day, ` +
+          'more than the 1450 the Viessmann API allows. Please set a longer interval or read fewer gateways or devices',
+      );
+    }
   }
   async updateDevices(ignoreFilter) {
     const statusArray = [
@@ -785,6 +842,10 @@ class Viessmannapi extends utils.Adapter {
           })
             .then((res) => {
               this.log.debug(url + ' ' + device.id + ' ' + JSON.stringify(res.data));
+              if (this.unreachableGateways[device.gatewaySerial]) {
+                delete this.unreachableGateways[device.gatewaySerial];
+                this.log.info('Gateway ' + device.gatewaySerial + ' answers again');
+              }
               if (!res.data) {
                 return;
               }
@@ -852,7 +913,14 @@ class Viessmannapi extends utils.Adapter {
               if (this.handleRateLimit(error)) {
                 return;
               }
-              if (error.response && error.response.status === 502) {
+              // an unreachable (e.g. offline) gateway answers so at every poll: logged once until it answers again
+              const errorType = error.response && error.response.data && error.response.data.errorType;
+              if (error.response && (error.response.status === 502 || errorType === 'DEVICE_COMMUNICATION_ERROR')) {
+                if (this.unreachableGateways[device.gatewaySerial]) {
+                  this.log.debug('Gateway ' + device.gatewaySerial + ' still not reachable: ' + JSON.stringify(error.response.data));
+                  return;
+                }
+                this.unreachableGateways[device.gatewaySerial] = true;
                 this.log.info(JSON.stringify(error.response.data));
                 this.log.info('Please check the connection of your gateway');
                 return;
