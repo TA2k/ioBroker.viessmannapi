@@ -92,6 +92,13 @@ class Viessmannapi extends utils.Adapter {
       this.log.info('Set interval to minimum 0.5');
       this.config.eventInterval = 0.5;
     }
+    // longer delays do not fit into a timer (32 bit): once a day is the maximum
+    for (const key of ['interval', 'eventInterval']) {
+      if (this.config[key] > 1440) {
+        this.log.info('Set ' + key + ' to maximum 1440');
+        this.config[key] = 1440;
+      }
+    }
 
     this.subscribeStates('*');
 
@@ -199,7 +206,7 @@ class Viessmannapi extends utils.Adapter {
     }
 
     // without a usable expires_in the interval would be NaN and fire continuously
-    const expiresIn = Number(this.session.expires_in) > 100 ? Number(this.session.expires_in) : 3600;
+    const expiresIn = Number(this.session.expires_in) > 100 ? Math.min(Number(this.session.expires_in), 86400) : 3600;
     this.refreshTokenInterval = this.setInterval(() => {
       this.refreshToken();
     }, (expiresIn - 100) * 1000);
