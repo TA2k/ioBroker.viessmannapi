@@ -1324,6 +1324,14 @@ describe('main.js', () => {
       expect(deleted).to.deep.equal([ns + '.isEnabled']);
       expect(adapter.states['info.disabledCleanupDone'].val).to.equal(true);
     });
+
+    it('limits the intervals to what fits into a timer', async () => {
+      const adapter = setup(() => ({}));
+      adapter.config = { interval: 99999, eventInterval: 0.1 };
+      Object.assign(adapter, { getAdapterObjectsAsync: async () => ({}), getStatesAsync: async () => ({}), connect: async () => {} });
+      await adapter.onReady();
+      expect(adapter.config).to.include({ interval: 1440, eventInterval: 0.5 });
+    });
   });
 
   describe('commands', () => {
