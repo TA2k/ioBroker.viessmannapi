@@ -135,7 +135,7 @@ Notes:
 ## Changelog
 ### **WORK IN PROGRESS**
 
-- fix: empty objects in the API answer (e.g. `commands: {}`) no longer create empty channels (#132)
+- fix: empty objects in the API answer (e.g. `commands: {}`) no longer create empty channels; empty channels that already exist stay and can be deleted by hand (#132)
 
 ### 2.6.2 (2026-12-13)
 
