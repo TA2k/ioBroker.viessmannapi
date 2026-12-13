@@ -415,7 +415,9 @@ class Viessmannapi extends utils.Adapter {
           }
           const installations = res.data.data.filter((installation) => this.isInstallationSelected(installation.id));
           // before installationArray is set, so nothing is polled or created without a layout
-          await this.decideLayout();
+          if (await this.decideLayout()) {
+            return;
+          }
           this.installationArray = installations;
           this.log.info(this.installationArray.length + ' installations found.');
           this.checkSelection();
@@ -542,28 +544,34 @@ class Viessmannapi extends utils.Adapter {
   /**
    * Once per start, as soon as the API delivered installations and before the first device object is created:
    * the id layout of the whole instance, set in the settings (idLayout) or detected
+   * @returns {Promise<boolean>} true if the detected layout was stored: js-controller restarts the instance, this run stops
    */
   async decideLayout() {
     if (this.layout) {
-      return;
+      return false;
     }
     const setting = this.config.idLayout;
     const ids = (layout) => (layout === 'serial' ? '<installation>.<gatewaySerial>.<device>' : '<installation>.<device>');
     if (setting === 'legacy' || setting === 'serial') {
       this.layout = setting;
       this.log.info('Data point ids ' + ids(setting) + ', set in the settings');
-      return;
+      return false;
     }
     this.layout = (await this.hasLegacyDevices()) ? 'legacy' : 'serial';
     // stored once, so deleted objects later never switch the ids. js-controller restarts the instance after the
-    // write; this run goes on with the same layout, so what it creates and polls is what the next run does too
+    // write: this run requests and creates nothing more and starts no timers, the next run starts with the stored ids
     try {
       await this.extendForeignObjectAsync('system.adapter.' + this.namespace, { native: { idLayout: this.layout } });
       this.log.info('Data point ids ' + ids(this.layout) + ', detected and stored in the settings');
+      this.unloaded = true;
+      // in case js-controller does not restart the instance
+      this.restartTimeout = setTimeout(() => this.restart(), 60 * 1000);
+      return true;
     } catch (error) {
       this.log.info('Data point ids ' + ids(this.layout) + ', detected');
       this.log.warn('Could not store the data point ids in the settings, they are detected again at the next start: ' + error);
     }
+    return false;
   }
   /**
    * Tells if this instance was used with the previous ids: a device at <installation>.<device>, or left-overs of one
@@ -1288,6 +1296,7 @@ class Viessmannapi extends utils.Adapter {
       this.unloaded = true;
       this.setState('info.connection', false, true);
       clearTimeout(this.refreshTimeout);
+      clearTimeout(this.restartTimeout);
       this.reLoginTimeout && clearTimeout(this.reLoginTimeout);
       this.refreshTokenTimeout && clearTimeout(this.refreshTokenTimeout);
       this.updateInterval && clearInterval(this.updateInterval);
@@ -1306,6 +1315,10 @@ class Viessmannapi extends utils.Adapter {
    * @param {ioBroker.State | null | undefined} state
    */
   async onStateChange(id, state) {
+    // also while waiting for the restart after the id layout was stored
+    if (this.unloaded) {
+      return;
+    }
     if (state) {
       if (!state.ack) {
         if (id.indexOf('.setValue') === -1) {

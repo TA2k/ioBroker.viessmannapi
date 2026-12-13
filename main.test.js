@@ -33,6 +33,9 @@ class FakeAdapter {
   async extendForeignObjectAsync(id, obj) {
     this.instanceWrites = [...(this.instanceWrites || []), [id, obj]];
   }
+  restart() {
+    this.restarted = true;
+  }
   async getObjectViewAsync(_design, type, params) {
     const rows = Object.keys(this.objects)
       .map((id) => ({ id: this.namespace + '.' + id, value: this.objects[id] }))
@@ -71,6 +74,22 @@ function setup(handler) {
   return adapter;
 }
 
+/**
+ * Like js-controller after the detected id layout was stored: the run that stored it stops, a new run starts with it
+ * @param {(config: any) => Promise<any>} run starts an adapter with the given config
+ * @param {any} config
+ */
+async function runWithRestart(run, config) {
+  const first = await run(config);
+  if (!first.unloaded) {
+    return first;
+  }
+  first.onUnload(() => {});
+  const next = await run({ ...config, idLayout: first.instanceWrites[0][1].native.idLayout });
+  next.firstRun = first;
+  return next;
+}
+
 describe('main.js', () => {
   describe('installation fetch failed at start', () => {
     it('fetches the installations again on the next poll and polls the features', async () => {
@@ -84,7 +103,7 @@ describe('main.js', () => {
         }
         return { data: [] };
       });
-      adapter.config = { gatewayIndex: 1 };
+      adapter.config = { gatewayIndex: 1, idLayout: 'serial' };
       await adapter.updateDevices(true);
       expect(adapter.installationArray).to.have.length(0);
       expect(adapter.states['info.connection'].val).to.equal(false);
@@ -111,7 +130,7 @@ describe('main.js', () => {
           }
           return { data: req.url.includes('/equipment/installations') ? [installation(1, [gateway('g1')])] : [] };
         });
-        adapter.config = { gatewayIndex: 1, interval: 5, eventInterval: 300 };
+        adapter.config = { gatewayIndex: 1, interval: 5, eventInterval: 300, idLayout: 'serial' };
         adapter.getAdapterObjectsAsync = async () => ({});
         adapter.states['info.disabledCleanupDone'] = { val: true };
         const events = () => adapter.requests.filter((r) => r.url.includes('/events')).length;
@@ -429,18 +448,19 @@ describe('main.js', () => {
       inst.gateways[1].gatewayType = 'TCU101';
       return inst;
     };
-    const start = async (config, answer = () => ({ data: [twoGateways()] }), objects = {}) => {
-      const adapter = setup((req) => (req.url.includes('/equipment/installations') ? answer() : { data: [] }));
-      adapter.config = config;
-      adapter.objects = { ...objects };
-      adapter.created = [];
-      adapter.setObjectNotExistsAsync = async (id, obj) => adapter.created.push(id + ':' + obj.type);
-      adapter.extracted = [];
-      adapter.extractKeys = (_adapter, path) => adapter.extracted.push(path);
-      await adapter.updateDevices(true);
-      await adapter.getEvents();
-      return adapter;
-    };
+    const start = (config, answer = () => ({ data: [twoGateways()] }), objects = {}) =>
+      runWithRestart(async (runConfig) => {
+        const adapter = setup((req) => (req.url.includes('/equipment/installations') ? answer() : { data: [] }));
+        adapter.config = runConfig;
+        adapter.objects = { ...objects };
+        adapter.created = [];
+        adapter.setObjectNotExistsAsync = async (id, obj) => adapter.created.push(id + ':' + obj.type);
+        adapter.extracted = [];
+        adapter.extractKeys = (_adapter, path) => adapter.extracted.push(path);
+        await adapter.updateDevices(true);
+        adapter.unloaded || (await adapter.getEvents());
+        return adapter;
+      }, config);
     const polled = (adapter) => adapter.requests.filter((r) => r.url.includes('/features')).map((r) => r.url);
     const featureUrl = (serial, inst = 1) =>
       `https://api.viessmann-climatesolutions.com/iot/v2/features/installations/${inst}/gateways/${serial}/devices/0/features?skipDisabled=true`;
@@ -460,8 +480,9 @@ describe('main.js', () => {
       ]);
       expect(before.created).to.deep.equal(['1:device', '1.0:device', '1.0.general:channel']);
       expect(before.extracted).to.deep.equal(['1', '1.0.general', '1.0.features', '1.events']);
+      expect(before.firstRun.logs.filter((l) => l.includes('Data point ids'))).to.deep.equal(['info: Data point ids <installation>.<device>, detected and stored in the settings']);
       expect(infoAndWarn(before)).to.deep.equal([
-        'info: Data point ids <installation>.<device>, detected and stored in the settings',
+        'info: Data point ids <installation>.<device>, set in the settings',
         'info: 1 installations found.',
         'info: Installation inst1 created',
         'info: Found 2 gateways for installation for installation 1',
@@ -472,7 +493,7 @@ describe('main.js', () => {
       expect(empty.created).to.deep.equal(before.created);
       expect(empty.extracted).to.deep.equal(before.extracted);
       expect(empty.logs).to.deep.equal(before.logs);
-      expect(before.instanceWrites).to.deep.equal([['system.adapter.viessmannapi.0', { native: { idLayout: 'legacy' } }]]);
+      expect(before.firstRun.instanceWrites).to.deep.equal([['system.adapter.viessmannapi.0', { native: { idLayout: 'legacy' } }]]);
     });
 
     it('neither requests nor creates an installation that is not selected', async () => {
@@ -627,7 +648,7 @@ describe('main.js', () => {
         }
         throw httpError(429, { errorType: 'RATE_LIMIT_EXCEEDED', extendedPayload: { limitReset: Date.now() + 60 * 60 * 1000 } });
       });
-      adapter.config = { gatewayIndex: 1, gateways: ['1:gA', '1:gB'] };
+      adapter.config = { gatewayIndex: 1, gateways: ['1:gA', '1:gB'], idLayout: 'serial' };
       await adapter.updateDevices(true);
       expect(polled(adapter)).to.deep.equal([featureUrl('gA')]);
     });
@@ -655,18 +676,19 @@ describe('main.js', () => {
     const answerOf = (inst) => () => ({ data: [inst()] });
     // an instance used before has its devices at <installation>.<device>
     const existing = { 1: { type: 'device' }, '1.0': { type: 'device' }, '1.0.general': { type: 'channel' } };
-    const start = async (config, answer = answerOf(twoGateways), objects = {}) => {
-      const adapter = setup((req) => (req.url.includes('/equipment/installations') ? answer() : { data: [] }));
-      adapter.config = config;
-      adapter.objects = { ...objects };
-      adapter.created = [];
-      adapter.setObjectNotExistsAsync = async (id, obj) => adapter.created.push(id + ':' + obj.type);
-      adapter.extracted = [];
-      adapter.extractKeys = (_adapter, path) => adapter.extracted.push(path);
-      await adapter.updateDevices(true);
-      await adapter.getEvents();
-      return adapter;
-    };
+    const start = (config, answer = answerOf(twoGateways), objects = {}) =>
+      runWithRestart(async (runConfig) => {
+        const adapter = setup((req) => (req.url.includes('/equipment/installations') ? answer() : { data: [] }));
+        adapter.config = runConfig;
+        adapter.objects = { ...objects };
+        adapter.created = [];
+        adapter.setObjectNotExistsAsync = async (id, obj) => adapter.created.push(id + ':' + obj.type);
+        adapter.extracted = [];
+        adapter.extractKeys = (_adapter, path) => adapter.extracted.push(path);
+        await adapter.updateDevices(true);
+        adapter.unloaded || (await adapter.getEvents());
+        return adapter;
+      }, config);
     const polled = (adapter) => adapter.requests.filter((r) => r.url.includes('/features')).map((r) => r.url.match(/gateways\/(\w+)/)[1]);
     const layoutLines = (adapter) => adapter.logs.filter((l) => l.includes('Data point ids'));
 
@@ -676,7 +698,7 @@ describe('main.js', () => {
       expect(polled(adapter)).to.deep.equal(['gA']);
       expect(adapter.created).to.deep.equal(['1:device', '1.0:device', '1.0.general:channel']);
       expect(adapter.extracted).to.deep.equal(['1', '1.0.general', '1.0.features', '1.events']);
-      expect(layoutLines(adapter)).to.deep.equal(['info: Data point ids <installation>.<device>, detected and stored in the settings']);
+      expect(layoutLines(adapter.firstRun)).to.deep.equal(['info: Data point ids <installation>.<device>, detected and stored in the settings']);
     });
 
     it('uses the gateway serial on a new instance', async () => {
@@ -684,7 +706,7 @@ describe('main.js', () => {
       expect(polled(adapter)).to.deep.equal(['g1']);
       expect(adapter.created).to.deep.equal(['1:device', '1.g1:folder', '1.g1.0:device', '1.g1.0.general:channel']);
       expect(adapter.extracted).to.deep.equal(['1', '1.g1.0.general', '1.g1.0.features', '1.events']);
-      expect(layoutLines(adapter)).to.deep.equal(['info: Data point ids <installation>.<gatewaySerial>.<device>, detected and stored in the settings']);
+      expect(layoutLines(adapter.firstRun)).to.deep.equal(['info: Data point ids <installation>.<gatewaySerial>.<device>, detected and stored in the settings']);
       expect(adapter.logs.filter((l) => l.startsWith('warn'))).to.deep.equal([]);
     });
 
@@ -796,8 +818,11 @@ describe('main.js', () => {
       await adapter.updateDevices();
       expect(lookups).to.deep.equal(['1.0', '1.0.general', '1.0.features']);
       expect(adapter.layout).to.equal('serial');
-      expect(adapter.created).to.deep.equal(['1', '1.g1', '1.g1.0', '1.g1.0.general']);
+      // stored: this run waits for the restart
+      expect(adapter.created).to.deep.equal([]);
+      expect(adapter.requests.filter((r) => r.url.includes('/features'))).to.deep.equal([]);
       expect(adapter.logs.filter((l) => l.includes('Data point ids'))).to.have.length(1);
+      adapter.onUnload(() => {});
     });
 
     it('keeps the behaviour of a gateway selection with a legacy gateway on an instance used before', async () => {
@@ -879,16 +904,22 @@ describe('main.js', () => {
       expect((await start({}, answer, { '1.events.0.x': custom })).layout).to.equal('serial');
     });
 
-    it('stores the detected layout once and uses it from then on without detecting again', async () => {
+    it('stores the detected layout once, stops that run and uses the layout from the restart on without detecting again', async () => {
       const first = await start({ gatewayIndex: 1, idLayout: '' }, undefined, existing);
-      expect(first.instanceWrites).to.deep.equal([['system.adapter.viessmannapi.0', { native: { idLayout: 'legacy' } }]]);
-      // the same run goes on with the layout the next run uses, so the restart by js-controller changes nothing
-      await first.updateDevices();
-      expect(first.instanceWrites).to.have.length(1);
+      const stored = first.firstRun;
+      expect(stored.instanceWrites).to.deep.equal([['system.adapter.viessmannapi.0', { native: { idLayout: 'legacy' } }]]);
+      // the storing run requests nothing after the installations and creates nothing until js-controller restarts it
+      expect(stored.requests.map((r) => r.url)).to.deep.equal([
+        'https://api.viessmann-climatesolutions.com/iot/v2/equipment/installations?includeGateways=true',
+      ]);
+      expect(stored.created).to.deep.equal([]);
+      expect(stored.extracted).to.deep.equal([]);
+      expect(first.instanceWrites).to.equal(undefined);
+      expect(layoutLines(first)).to.deep.equal(['info: Data point ids <installation>.<device>, set in the settings']);
 
       const lookups = [];
       const next = setup((req) => (req.url.includes('/equipment/installations') ? { data: [twoGateways()] } : { data: [] }));
-      next.config = { gatewayIndex: 1, idLayout: first.instanceWrites[0][1].native.idLayout };
+      next.config = { gatewayIndex: 1, idLayout: stored.instanceWrites[0][1].native.idLayout };
       next.created = [];
       next.setObjectNotExistsAsync = async (id, obj) => next.created.push(id + ':' + obj.type);
       next.extracted = [];
@@ -905,6 +936,69 @@ describe('main.js', () => {
       expect(next.extracted).to.deep.equal(first.extracted.slice(0, next.extracted.length));
       expect(next.requests).to.deep.equal(first.requests.slice(0, next.requests.length));
       expect(layoutLines(next)).to.deep.equal(['info: Data point ids <installation>.<device>, set in the settings']);
+    });
+
+    it('waits for the restart after storing the detected layout, goes on when it is set or cannot be stored', async () => {
+      const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
+      try {
+        const connect = async (idLayout, storeFails) => {
+          const adapter = setup((req) => {
+            if (req.url.endsWith('/authorize')) {
+              throw Object.assign(new Error('ECONNREFUSED'), { request: { _currentUrl: 'http://localhost:4200/?code=c' } });
+            }
+            if (req.url.endsWith('/token')) {
+              return { access_token: 'a', refresh_token: 'r', expires_in: 3600 };
+            }
+            return { data: req.url.includes('/equipment/installations') ? [installation(1, [gateway('g1')])] : [] };
+          });
+          adapter.config = { gatewayIndex: 1, interval: 5, eventInterval: 300, idLayout };
+          adapter.created = [];
+          adapter.setObjectNotExistsAsync = async (id) => adapter.created.push(id);
+          if (storeFails) {
+            adapter.extendForeignObjectAsync = async () => {
+              throw new Error('permission denied');
+            };
+          }
+          await adapter.connect();
+          return adapter;
+        };
+        const api = (adapter) => adapter.requests.map((r) => r.url.split('?')[0].split('/').pop());
+
+        const stored = await connect('');
+        expect(stored.instanceWrites).to.have.length(1);
+        expect(api(stored)).to.deep.equal(['authorize', 'token', 'installations']);
+        expect(stored.created).to.deep.equal([]);
+        // only the fallback in case js-controller does not restart the instance
+        expect(clock.countTimers()).to.equal(1);
+        await stored.onStateChange('viessmannapi.0.1.g1.0.features.x.commands.c.setValue', { val: 1, ack: false });
+        expect(api(stored)).to.have.length(3);
+        await clock.tickAsync(60 * 1000);
+        expect(stored.restarted).to.equal(true);
+        expect(api(stored)).to.have.length(3);
+        expect(clock.countTimers()).to.equal(0);
+        // stopped by js-controller before the fallback: nothing left running
+        const stopped = await connect('');
+        stopped.onUnload(() => {});
+        expect(clock.countTimers()).to.equal(0);
+        await clock.tickAsync(60 * 1000);
+        expect(stopped.restarted).to.equal(undefined);
+
+        for (const [idLayout, storeFails, writes] of [
+          ['', true, undefined],
+          ['serial', false, undefined],
+        ]) {
+          const adapter = await connect(idLayout, storeFails);
+          expect(adapter.instanceWrites).to.equal(writes);
+          expect(api(adapter)).to.deep.equal(['authorize', 'token', 'installations', 'features', 'events']);
+          expect(adapter.created).to.deep.equal(['1', '1.g1', '1.g1.0', '1.g1.0.general']);
+          // polls, events and token refresh
+          expect(clock.countTimers()).to.equal(3);
+          adapter.onUnload(() => {});
+          expect(clock.countTimers()).to.equal(0);
+        }
+      } finally {
+        clock.restore();
+      }
     });
 
     it('goes on with the detected layout and warns once when the settings cannot be stored', async () => {
@@ -950,7 +1044,7 @@ describe('main.js', () => {
         }
         throw httpError(429, { errorType: 'RATE_LIMIT_EXCEEDED', extendedPayload: { limitReset } });
       });
-      adapter.config = { gatewayIndex: 1 };
+      adapter.config = { gatewayIndex: 1, idLayout: 'serial' };
       await adapter.updateDevices(true);
       // the second device is not requested after the 429 of the first
       expect(adapter.requests.filter(features)).to.have.length(1);
@@ -1017,7 +1111,7 @@ describe('main.js', () => {
     it('shows a gateway that went offline after start as offline under the same id', async () => {
       let data = { data: [installation(1, [gateway('gA'), gateway('gB')])] };
       const adapter = setup(() => data);
-      adapter.config = { gatewayIndex: 1 };
+      adapter.config = { gatewayIndex: 1, idLayout: 'serial' };
       const extracted = [];
       adapter.extractKeys = (_adapter, path, element) => path === '1' && extracted.push(element.gateways.map((g) => g.serial + ':' + g.aggregatedStatus));
       await adapter.getDeviceIds();
@@ -1109,7 +1203,7 @@ describe('main.js', () => {
             }
             return { data: [] };
           });
-          adapter.config = { gatewayIndex: 1, interval, eventInterval, disableEvents };
+          adapter.config = { gatewayIndex: 1, interval, eventInterval, disableEvents, idLayout: 'serial' };
           await adapter.connect();
           await clock.tickAsync(60 * 60 * 1000);
           adapter.onUnload(() => {});
@@ -1129,7 +1223,7 @@ describe('main.js', () => {
         }
         return { data: [] };
       });
-      adapter.config = { gatewayIndex: 1 };
+      adapter.config = { gatewayIndex: 1, idLayout: 'serial' };
       await adapter.updateDevices(true);
       expect(adapter.logs.filter((l) => l.startsWith('info: Device gateway'))).to.have.length(1);
       await adapter.updateDevices();
