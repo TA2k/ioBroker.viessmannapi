@@ -155,6 +155,7 @@ Notes:
 
 - feat: new instances read all gateways with ids `<installation>.<gateway serial>.<device>`; existing instances keep `<installation>.<device>` (detected once and stored in the setting "Data point ids"); installations and gateways can be selected in the settings (#80, #53)
 - feat: warning at start when the regular requests exceed 1450 per day
+- fix: help texts of the installation and gateway selection are translated
 - fix: empty objects in the API answer (e.g. `commands: {}`) no longer create empty channels; empty channels that already exist stay and can be deleted by hand (#132)
 
 ### 2.6.2 (2026-12-13)
