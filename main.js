@@ -47,7 +47,11 @@ class Viessmannapi extends utils.Adapter {
     this.on('ready', this.onReady.bind(this));
     this.on('stateChange', this.onStateChange.bind(this));
     this.on('unload', this.onUnload.bind(this));
+    this.on('message', this.onMessage.bind(this));
+    // installations to poll: the ones selected in the settings (all if none is selected)
     this.installationArray = [];
+    // all installations the API delivered, with offline gateways, for the lists in the settings
+    this.knownInstallations = [];
     this.userAgent = 'ioBroker 2.0.4';
     this.requestClient = axios.create({ timeout: 30 * 1000 });
     this.updateInterval = null;
@@ -118,6 +122,9 @@ class Viessmannapi extends utils.Adapter {
       const enabledStates = await this.getStatesAsync('*.features.*.isEnabled');
       let removed = 0;
       for (const id of Object.keys(enabledStates)) {
+        if (!this.isInstallationSelected(id.substring(this.namespace.length + 1).split('.')[0])) {
+          continue;
+        }
         if (enabledStates[id] && enabledStates[id].val === false && id.includes('.features.')) {
           // id looks like <namespace>.<inst>.<device>.features.<feature>.isEnabled
           // delete the feature channel (parent of the isEnabled state)
@@ -376,6 +383,8 @@ class Viessmannapi extends utils.Adapter {
         this.log.debug(JSON.stringify(res.data));
         if (res.data.data && res.data.data.length > 0) {
           this.setState('info.connection', true, true);
+          // copies keep the gateway lists as delivered, before offline gateways are filtered out
+          this.knownInstallations = res.data.data.map((installation) => ({ ...installation }));
           if (statusOnly) {
             // the same ids as at start: the installations and gateways (by serial, in order) extracted then,
             // whatever their status is now, so a gateway gone offline shows as offline
@@ -394,8 +403,13 @@ class Viessmannapi extends utils.Adapter {
             }
             return;
           }
-          this.installationArray = res.data.data;
+          this.installationArray = res.data.data.filter((installation) => this.isInstallationSelected(installation.id));
           this.log.info(this.installationArray.length + ' installations found.');
+          this.checkSelection();
+          if (this.installationArray.length === 0) {
+            // the selected installations are asked for again once an hour, not on every poll
+            this.installationRetryAt = Date.now() + 60 * 60 * 1000;
+          }
           for (const installation of this.installationArray) {
             const installationId = installation.id.toString();
             this.log.info('Installation ' + installation.description + ' created');
@@ -447,36 +461,37 @@ class Viessmannapi extends utils.Adapter {
     for (const installation of this.installationArray) {
       const installationId = installation.id.toString();
 
-      let currentGatewayIndex = this.config.gatewayIndex;
-      // gatewayIndex applies to all installations: one with fewer gateways falls back to the first
-      if (currentGatewayIndex > installation.gateways.length) {
-        this.log.warn(
-          'Gateway Index ' +
-            currentGatewayIndex +
-            ' is not valid. Please check the number of gateways for installation ' +
-            installation.id +
-            ' index is set to 1',
-        );
-        currentGatewayIndex = 1;
-      }
-      if (installation.gateways.length > 1 && this.config.allGateways) {
-        this.log.info('Found ' + installation.gateways.length + ' online gateways, all are read for installation ' + installation.id);
-      } else if (installation.gateways.length > 1) {
-        this.log.warn(
-          'Found ' +
-            installation.gateways.length +
-            ' online gateways select ' +
-            currentGatewayIndex +
-            ' gateway. for installation ' +
-            installation.id,
-        );
-      }
-      this.gateWayIndexOject[installationId] = currentGatewayIndex;
-      const gateway = installation.gateways[currentGatewayIndex - 1];
-      if (!gateway || gateway == null) {
-        this.log.warn('No gateway found for installation ' + installation.id + 'and index ' + currentGatewayIndex);
-        this.log.info(JSON.stringify(installation.gateways));
-        continue;
+      // with gateways selected in the settings gatewayIndex is not used
+      if (this.listSetting('gateways').length === 0) {
+        let currentGatewayIndex = this.config.gatewayIndex;
+        // gatewayIndex applies to all installations: one with fewer gateways falls back to the first
+        if (currentGatewayIndex > installation.gateways.length) {
+          this.log.warn(
+            'Gateway Index ' +
+              currentGatewayIndex +
+              ' is not valid. Please check the number of gateways for installation ' +
+              installation.id +
+              ' index is set to 1',
+          );
+          currentGatewayIndex = 1;
+        }
+        if (installation.gateways.length > 1) {
+          this.log.warn(
+            'Found ' +
+              installation.gateways.length +
+              ' online gateways select ' +
+              currentGatewayIndex +
+              ' gateway. for installation ' +
+              installation.id,
+          );
+        }
+        this.gateWayIndexOject[installationId] = currentGatewayIndex;
+        const gateway = installation.gateways[currentGatewayIndex - 1];
+        if (!gateway || gateway == null) {
+          this.log.warn('No gateway found for installation ' + installation.id + 'and index ' + currentGatewayIndex);
+          this.log.info(JSON.stringify(installation.gateways));
+          continue;
+        }
       }
       for (const polled of this.polledGateways(installation)) {
         if (polled.path !== installationId) {
@@ -511,26 +526,86 @@ class Viessmannapi extends utils.Adapter {
     }
   }
   /**
-   * Gateways whose devices are read, with the object path of their devices: the one at gatewayIndex under
-   * <installation>.<device>, with allGateways also the other online ones under <installation>.<gatewaySerial>.<device>
+   * Gateways whose devices are read, with the object path of their devices. Without gateways selected in the settings
+   * the one at gatewayIndex under <installation>.<device>. Otherwise the selected gateways that were online at start:
+   * the legacy gateway of the installation under <installation>.<device>, the others under <installation>.<gatewaySerial>.<device>
    * @param {Record<string, any>} installation
    * @returns {{gateway: Record<string, any>, path: string}[]}
    */
   polledGateways(installation) {
     const installationId = installation.id.toString();
-    const selected = installation.gateways[this.gateWayIndexOject[installationId] - 1];
-    if (!selected) {
-      return [];
+    const selection = this.listSetting('gateways');
+    if (selection.length === 0) {
+      const gateway = installation.gateways[this.gateWayIndexOject[installationId] - 1];
+      return gateway ? [{ gateway, path: installationId }] : [];
     }
-    const polled = [{ gateway: selected, path: installationId }];
-    if (this.config.allGateways) {
-      for (const gateway of installation.gateways) {
-        if (gateway !== selected) {
-          polled.push({ gateway, path: installationId + '.' + String(gateway.serial).replace(/[^\w-]/g, '_') });
-        }
+    const prefix = installationId + ':';
+    // the first listed legacy gateway of the installation owns <installation>.<device>, online or not
+    const legacy = this.listSetting('legacyGateways').find((value) => value.startsWith(prefix));
+    const polled = [];
+    for (const value of selection.filter((value) => value.startsWith(prefix))) {
+      const serial = value.substring(prefix.length);
+      const gateway = installation.gateways.find((gateway) => String(gateway.serial) === serial && gateway.aggregatedStatus !== 'Offline');
+      if (gateway) {
+        polled.push({ gateway, path: value === legacy ? installationId : installationId + '.' + serial.replace(/[^\w-]/g, '_') });
       }
     }
     return polled;
+  }
+  /**
+   * A list setting (multiple select) as unique strings
+   * @param {string} name
+   * @returns {string[]}
+   */
+  listSetting(name) {
+    const value = this.config[name];
+    const list = Array.isArray(value) ? value : value ? [value] : [];
+    return [...new Set(list.map(String))];
+  }
+  /**
+   * @param {string|number} installationId
+   */
+  isInstallationSelected(installationId) {
+    const selection = this.listSetting('installations');
+    return selection.length === 0 || selection.includes(String(installationId));
+  }
+  /**
+   * Once per start: tells which selected installations and gateways are not read
+   */
+  checkSelection() {
+    if (this.selectionChecked) {
+      return;
+    }
+    this.selectionChecked = true;
+    const known = this.knownInstallations;
+    for (const id of this.listSetting('installations')) {
+      if (!known.some((installation) => String(installation.id) === id)) {
+        this.log.info('Installation ' + id + ' selected in the settings is not delivered by the API, ignored');
+      }
+    }
+    for (const value of this.listSetting('gateways')) {
+      const installation = known.find((installation) => value.startsWith(installation.id + ':'));
+      const gateway = installation && (installation.gateways || []).find((gateway) => installation.id + ':' + gateway.serial === value);
+      if (!gateway) {
+        this.log.info('Gateway ' + value + ' selected in the settings is not delivered by the API, ignored');
+      } else if (!this.isInstallationSelected(installation.id)) {
+        this.log.info('Gateway ' + value + ' is not read, its installation is not selected in the settings');
+      } else if (gateway.aggregatedStatus === 'Offline') {
+        this.log.info('Gateway ' + value + ' is offline, not read until the next start');
+      }
+    }
+    const legacy = {};
+    for (const value of this.listSetting('legacyGateways')) {
+      const installationId = value.split(':')[0];
+      if (legacy[installationId]) {
+        this.log.warn(
+          'Several gateways of installation ' + installationId + ' keep their previous data points, only ' + legacy[installationId] +
+            ' does; ' + value + ' is read below its serial',
+        );
+      } else {
+        legacy[installationId] = value;
+      }
+    }
   }
   /**
    * With several gateways the offline ones are left out; gatewayIndex counts the remaining ones
@@ -601,7 +676,7 @@ class Viessmannapi extends utils.Adapter {
     }
     for (const installation of this.installationArray) {
       const currentGatewayIndex = this.gateWayIndexOject[installation.id.toString()];
-      if (!installation['gateways'][currentGatewayIndex - 1]) {
+      if (this.listSetting('gateways').length === 0 && !installation['gateways'][currentGatewayIndex - 1]) {
         this.log.warn('No gateway found for installation ' + installation.id);
         continue;
       }
@@ -897,7 +972,7 @@ class Viessmannapi extends utils.Adapter {
     for (const installation of this.installationArray) {
       const installationId = installation.id.toString();
       const currentGatewayIndex = this.gateWayIndexOject[installationId];
-      if (!installation['gateways'][currentGatewayIndex - 1]) {
+      if (this.listSetting('gateways').length === 0 && !installation['gateways'][currentGatewayIndex - 1]) {
         this.log.warn('No gateway found for installation ' + installation.id + 'and index ' + currentGatewayIndex);
         continue;
       }
@@ -1021,6 +1096,55 @@ class Viessmannapi extends utils.Adapter {
     hash = hash.replace(/\+/g, '-').replace(/\//g, '_').replace(/=/g, '');
 
     return [result, hash];
+  }
+  /**
+   * Answers the lists of the settings page: installations and gateways the API delivered, all of them
+   * @param {ioBroker.Message} obj
+   */
+  onMessage(obj) {
+    if (!obj || !obj.callback) {
+      return;
+    }
+    /** @type {{label: string, value: string}[]} */
+    let list = [];
+    if (obj.command === 'getInstallations') {
+      list = this.knownInstallations.map((installation) => {
+        const address = installation.address || {};
+        const street = [address.street, address.houseNumber].filter((part) => part).join(' ');
+        const city = [address.zip, address.city].filter((part) => part).join(' ');
+        const text = [installation.description, street, city].filter((part) => part).join(', ');
+        return { label: installation.id + (text ? ' ' + text : ''), value: String(installation.id) };
+      });
+      this.addStoredValues(list, ['installations']);
+    } else if (obj.command === 'getGateways') {
+      for (const installation of this.knownInstallations) {
+        for (const gateway of installation.gateways || []) {
+          list.push({
+            label: [installation.id, gateway.gatewayType, gateway.serial].join(' ') + (gateway.aggregatedStatus === 'Offline' ? ' offline' : ''),
+            value: installation.id + ':' + gateway.serial,
+          });
+        }
+      }
+      this.addStoredValues(list, ['gateways', 'legacyGateways']);
+    }
+    this.sendTo(obj.from, obj.command, list, obj.callback);
+  }
+  /**
+   * Keeps stored values the API no longer delivers selectable, so they can be deselected
+   * @param {{label: string, value: string}[]} list
+   * @param {string[]} settings
+   */
+  addStoredValues(list, settings) {
+    if (list.length === 0) {
+      return;
+    }
+    for (const setting of settings) {
+      for (const value of this.listSetting(setting)) {
+        if (!list.some((item) => item.value === value)) {
+          list.push({ label: value + ' (not delivered by the API)', value });
+        }
+      }
+    }
   }
   /**
    * Is called when adapter shuts down - callback has to be called under any circumstances!

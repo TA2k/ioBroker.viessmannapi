@@ -113,12 +113,15 @@ var standard = '{"mon":[{"start":"00:00","end":"24:00","mode":"standard","positi
 setState("viessmannapi.0.xxxxxxx.0.features.ventilation.schedule.commands.setSchedule.setValue", JSON.parse(standard));
 ```
 
-## Several gateways in one installation
+## Select installations and gateways
 
-By default the adapter reads one gateway per installation: the online gateway at "Gateway number" (page "Polling", 1 = first online gateway). Its devices are at `viessmannapi.0.<installation>.<device>`.
+On the page "Polling" three lists choose what the adapter reads. The lists are only filled while the instance is running and logged in: first save the credentials, let the adapter start, then select.
 
-With "Read all online gateways" the other online gateways of the installation are read in addition. Their devices are at `viessmannapi.0.<installation>.<gateway serial>.<device>`, so two gateways that both have a device `0` do not collide; commands (`setValue`) go to the gateway the device belongs to. The data points of the gateway at "Gateway number" do not move. Offline gateways are left out at adapter start.
-Each additional device costs one API call per update (the free plan allows 1450 calls per day). The device allowlist applies to the devices of all gateways.
+- **Installations**: empty = all installations. Installations that are not selected are neither requested nor created; their existing data points stay untouched.
+- **Gateways**: empty = one gateway per installation, the online gateway at "Gateway number" (1 = first online gateway), its devices at `viessmannapi.0.<installation>.<device>`. Otherwise exactly the selected gateways are read and "Gateway number" is not used; their devices are at `viessmannapi.0.<installation>.<gateway serial>.<device>`, so two gateways that both have a device `0` do not collide. A selected gateway that is offline at adapter start or no longer exists is skipped (one info line in the log), no other gateway takes its place.
+- **Gateways that keep their previous data points**: a selected gateway listed here keeps its devices at `viessmannapi.0.<installation>.<device>`, the ids it had with the empty gateway selection. At most one per installation; if several are listed, the first one counts. While it is offline or gone, these ids are not updated, no other gateway is written there.
+
+The ids depend only on the installation id, the gateway serial and these settings, not on the order or the number of gateways the API returns. Commands (`setValue`) go to the gateway the device belongs to. Each read device costs one API call per update (the free plan allows 1450 calls per day); the device allowlist applies to the devices of all gateways.
 
 ## Reduce the number of data points
 
@@ -142,7 +145,7 @@ Notes:
 ## Changelog
 ### **WORK IN PROGRESS**
 
-- feat: optional reading of all online gateways of an installation; devices of the additional gateways are at `<installation>.<gateway serial>.<device>`, the gateway at gatewayIndex keeps its ids (#80, #53)
+- feat: select installations and gateways in the settings; devices of selected gateways are at `<installation>.<gateway serial>.<device>`, one gateway per installation can keep `<installation>.<device>`; with empty selections nothing changes (#80, #53)
 
 ### 2.6.2 (2026-12-13)
 
