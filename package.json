@@ -35,7 +35,7 @@
     "@iobroker/testing": "^6.3.4",
     "@types/node": "^22.20.8",
     "eslint": "^10.7.0",
-    "globals": "^17.7.0",
+    "globals": "^17.15.0",
     "typescript": "^7.0.2"
   },
   "main": "main.js",
