@@ -135,7 +135,7 @@ Notes:
 ## Changelog
 ### **WORK IN PROGRESS**
 
-- (TA2k) Breaking: the adapter now requires Node.js 22 or newer, js-controller 6.0.11 or newer and admin 7.6.17 or newer.
+- the adapter now requires Node.js 22 or newer, js-controller 6.0.11 or newer and admin 7.6.17 or newer.
 
 ### 2.6.1 (2026-12-12)
 
