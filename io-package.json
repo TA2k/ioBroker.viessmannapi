@@ -171,6 +171,7 @@
     "installations": [],
     "gateways": [],
     "legacyGateways": [],
+    "idLayout": "",
     "devicelist": "",
     "featureFilter": "",
     "featureBlocklist": "",

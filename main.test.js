@@ -29,6 +29,12 @@ class FakeAdapter {
     return this.objects[id] || null;
   }
   async setObjectNotExistsAsync() {}
+  async getObjectViewAsync(_design, type, params) {
+    const rows = Object.keys(this.objects)
+      .map((id) => ({ id: this.namespace + '.' + id, value: this.objects[id] }))
+      .filter((row) => row.value.type === type && row.id >= params.startkey && row.id <= params.endkey);
+    return { rows };
+  }
 }
 const corePath = require.resolve('@iobroker/adapter-core');
 require.cache[corePath] = /** @type {any} */ ({ id: corePath, filename: corePath, loaded: true, exports: { Adapter: FakeAdapter } });
@@ -403,7 +409,7 @@ describe('main.js', () => {
         }
         return { data: [] };
       });
-      adapter.config = { gatewayIndex: 2 };
+      adapter.config = { gatewayIndex: 2, idLayout: 'legacy' };
       await adapter.updateDevices(true);
       const polled = adapter.requests.filter((r) => r.url.includes('/features')).map((r) => r.url.match(/installations\/(\d+\/gateways\/\w+)/)[1]);
       expect(polled).to.deep.equal(['111/gateways/gA', '222/gateways/gB2']);
@@ -418,9 +424,10 @@ describe('main.js', () => {
       inst.gateways[1].gatewayType = 'TCU101';
       return inst;
     };
-    const start = async (config, answer = () => ({ data: [twoGateways()] })) => {
+    const start = async (config, answer = () => ({ data: [twoGateways()] }), objects = {}) => {
       const adapter = setup((req) => (req.url.includes('/equipment/installations') ? answer() : { data: [] }));
       adapter.config = config;
+      adapter.objects = { ...objects };
       adapter.created = [];
       adapter.setObjectNotExistsAsync = async (id, obj) => adapter.created.push(id + ':' + obj.type);
       adapter.extracted = [];
@@ -434,9 +441,12 @@ describe('main.js', () => {
       `https://api.viessmann-climatesolutions.com/iot/v2/features/installations/${inst}/gateways/${serial}/devices/0/features?skipDisabled=true`;
     const infoAndWarn = (adapter) => adapter.logs.filter((l) => l.startsWith('info') || l.startsWith('warn'));
 
+    // an instance used before has its devices at <installation>.<device>
+    const existing = { 1: { type: 'device' }, '1.0': { type: 'device' } };
+
     it('reads only the gateway at gatewayIndex with all settings empty, with the same requests, ids and logs as before', async () => {
-      const before = await start({ gatewayIndex: 1 });
-      const empty = await start({ gatewayIndex: 1, installations: [], gateways: [], legacyGateways: [] });
+      const before = await start({ gatewayIndex: 1 }, undefined, existing);
+      const empty = await start({ gatewayIndex: 1, installations: [], gateways: [], legacyGateways: [], idLayout: '' }, undefined, existing);
       expect(polled(before)).to.deep.equal([featureUrl('gA')]);
       expect(before.requests.map((r) => r.url.split('?')[0])).to.deep.equal([
         'https://api.viessmann-climatesolutions.com/iot/v2/equipment/installations',
@@ -446,6 +456,7 @@ describe('main.js', () => {
       expect(before.created).to.deep.equal(['1:device', '1.0:device', '1.0.general:channel']);
       expect(before.extracted).to.deep.equal(['1', '1.0.general', '1.0.features', '1.events']);
       expect(infoAndWarn(before)).to.deep.equal([
+        'info: Data point ids <installation>.<device>, detected',
         'info: 1 installations found.',
         'info: Installation inst1 created',
         'info: Found 2 gateways for installation for installation 1',
@@ -487,13 +498,13 @@ describe('main.js', () => {
     });
 
     it('keeps the legacy gateway at <installation>.<device>, the other one below its serial', async () => {
-      const adapter = await start({ gatewayIndex: 1, gateways: ['1:gA', '1:gB'], legacyGateways: ['1:gB'] });
+      const adapter = await start({ gatewayIndex: 1, gateways: ['1:gA', '1:gB'], legacyGateways: ['1:gB'], idLayout: 'legacy' });
       expect(polled(adapter)).to.deep.equal([featureUrl('gA'), featureUrl('gB')]);
       expect(adapter.extracted).to.deep.equal(['1', '1.gA.0.general', '1.0.general', '1.gA.0.features', '1.0.features', '1.events']);
     });
 
     it('writes <installation>.<device> with no other gateway when the legacy gateway is offline at start', async () => {
-      const adapter = await start({ gatewayIndex: 1, gateways: ['1:gA', '1:gB'], legacyGateways: ['1:gA'] }, () => {
+      const adapter = await start({ gatewayIndex: 1, gateways: ['1:gA', '1:gB'], legacyGateways: ['1:gA'], idLayout: 'legacy' }, () => {
         const inst = twoGateways();
         inst.gateways[0].aggregatedStatus = 'Offline';
         return { data: [inst] };
@@ -508,7 +519,7 @@ describe('main.js', () => {
     });
 
     it('gives the same ids when the API returns the gateways in another order', async () => {
-      const config = { gatewayIndex: 1, gateways: ['1:gA', '1:gB'], legacyGateways: ['1:gB'] };
+      const config = { gatewayIndex: 1, gateways: ['1:gA', '1:gB'], legacyGateways: ['1:gB'], idLayout: 'legacy' };
       const ordered = await start(config);
       const reversed = await start(config, () => {
         const inst = twoGateways();
@@ -541,7 +552,7 @@ describe('main.js', () => {
     });
 
     it('uses the first of several legacy gateways of one installation and warns once', async () => {
-      const adapter = await start({ gatewayIndex: 1, gateways: ['1:gA', '1:gB'], legacyGateways: ['1:gB', '1:gA'] });
+      const adapter = await start({ gatewayIndex: 1, gateways: ['1:gA', '1:gB'], legacyGateways: ['1:gB', '1:gA'], idLayout: 'legacy' });
       expect(adapter.extracted).to.deep.equal(['1', '1.gA.0.general', '1.0.general', '1.gA.0.features', '1.0.features', '1.events']);
       await adapter.updateDevices();
       expect(adapter.logs.filter((l) => l.startsWith('warn'))).to.deep.equal([
@@ -593,7 +604,7 @@ describe('main.js', () => {
     it('counts the devices of all read gateways and only selected installations in the request budget', async () => {
       const adapter = await start({ gatewayIndex: 1, gateways: ['1:gA', '1:gB'], interval: 2, disableEvents: true });
       expect(adapter.regularRequestsPerDay()).to.equal(2 * 720 + 24);
-      const legacy = await start({ gatewayIndex: 1, interval: 2, disableEvents: true });
+      const legacy = await start({ gatewayIndex: 1, interval: 2, disableEvents: true, idLayout: 'legacy' });
       expect(legacy.regularRequestsPerDay()).to.equal(720 + 24);
       const filtered = await start({ gatewayIndex: 1, installations: ['2'], interval: 2, eventInterval: 5 }, () => ({
         data: [twoGateways(1), installation(2, [gateway('gC')])],
@@ -628,6 +639,192 @@ describe('main.js', () => {
       });
       await adapter.onReady();
       expect(deleted).to.deep.equal(['2.0.features.room']);
+    });
+  });
+
+  describe('id layout', () => {
+    const twoGateways = () => installation(1, [gateway('gA'), gateway('gB')]);
+    const answerOf = (inst) => () => ({ data: [inst()] });
+    // an instance used before has its devices at <installation>.<device>
+    const existing = { 1: { type: 'device' }, '1.0': { type: 'device' }, '1.0.general': { type: 'channel' } };
+    const start = async (config, answer = answerOf(twoGateways), objects = {}) => {
+      const adapter = setup((req) => (req.url.includes('/equipment/installations') ? answer() : { data: [] }));
+      adapter.config = config;
+      adapter.objects = { ...objects };
+      adapter.created = [];
+      adapter.setObjectNotExistsAsync = async (id, obj) => adapter.created.push(id + ':' + obj.type);
+      adapter.extracted = [];
+      adapter.extractKeys = (_adapter, path) => adapter.extracted.push(path);
+      await adapter.updateDevices(true);
+      await adapter.getEvents();
+      return adapter;
+    };
+    const polled = (adapter) => adapter.requests.filter((r) => r.url.includes('/features')).map((r) => r.url.match(/gateways\/(\w+)/)[1]);
+    const layoutLines = (adapter) => adapter.logs.filter((l) => l.includes('Data point ids'));
+
+    it('keeps <installation>.<device> on an instance used before, as in 2.6.2 apart from one info line', async () => {
+      const adapter = await start({ gatewayIndex: 1, idLayout: '' }, undefined, existing);
+      expect(adapter.layout).to.equal('legacy');
+      expect(polled(adapter)).to.deep.equal(['gA']);
+      expect(adapter.created).to.deep.equal(['1:device', '1.0:device', '1.0.general:channel']);
+      expect(adapter.extracted).to.deep.equal(['1', '1.0.general', '1.0.features', '1.events']);
+      expect(layoutLines(adapter)).to.deep.equal(['info: Data point ids <installation>.<device>, detected']);
+    });
+
+    it('uses the gateway serial on a new instance', async () => {
+      const adapter = await start({ gatewayIndex: 1, idLayout: '' }, answerOf(() => installation(1, [gateway('g1')])));
+      expect(polled(adapter)).to.deep.equal(['g1']);
+      expect(adapter.created).to.deep.equal(['1:device', '1.g1:folder', '1.g1.0:device', '1.g1.0.general:channel']);
+      expect(adapter.extracted).to.deep.equal(['1', '1.g1.0.general', '1.g1.0.features', '1.events']);
+      expect(layoutLines(adapter)).to.deep.equal(['info: Data point ids <installation>.<gatewaySerial>.<device>, detected']);
+      expect(adapter.logs.filter((l) => l.startsWith('warn'))).to.deep.equal([]);
+    });
+
+    it('reads all online gateways of a new instance, each device 0 below its serial', async () => {
+      const adapter = await start({ gatewayIndex: 1, interval: 2, disableEvents: true });
+      expect(polled(adapter)).to.deep.equal(['gA', 'gB']);
+      expect(adapter.created).to.deep.equal([
+        '1:device',
+        '1.gA:folder',
+        '1.gA.0:device',
+        '1.gA.0.general:channel',
+        '1.gB:folder',
+        '1.gB.0:device',
+        '1.gB.0.general:channel',
+      ]);
+      expect(adapter.extracted).to.deep.equal(['1', '1.gA.0.general', '1.gB.0.general', '1.gA.0.features', '1.gB.0.features', '1.events']);
+      // both gateways count in the daily request budget
+      expect(adapter.regularRequestsPerDay()).to.equal(2 * 720 + 24);
+    });
+
+    it('keeps the serial path of the other gateway when the first one is offline at start', async () => {
+      const adapter = await start({ gatewayIndex: 1 }, () => {
+        const inst = twoGateways();
+        inst.gateways[0].aggregatedStatus = 'Offline';
+        return { data: [inst] };
+      });
+      expect(polled(adapter)).to.deep.equal(['gB']);
+      expect(adapter.extracted).to.deep.equal(['1', '1.gB.0.general', '1.gB.0.features', '1.events']);
+      expect(adapter.created.filter((id) => id.startsWith('1.0'))).to.deep.equal([]);
+    });
+
+    it('gives the same ids when the API returns the gateways in reversed order', async () => {
+      const ordered = await start({ gatewayIndex: 1 });
+      const reversed = await start({ gatewayIndex: 1 }, () => {
+        const inst = twoGateways();
+        inst.gateways.reverse();
+        return { data: [inst] };
+      });
+      expect(reversed.created).to.deep.equal(ordered.created);
+      expect(reversed.extracted).to.deep.equal(ordered.extracted);
+      expect(polled(reversed)).to.deep.equal(polled(ordered));
+    });
+
+    it('uses <installation>.<device> on a new instance when set in the settings', async () => {
+      const adapter = await start({ gatewayIndex: 1, idLayout: 'legacy' });
+      expect(polled(adapter)).to.deep.equal(['gA']);
+      expect(adapter.created).to.deep.equal(['1:device', '1.0:device', '1.0.general:channel']);
+      expect(layoutLines(adapter)).to.deep.equal(['info: Data point ids <installation>.<device>, set in the settings']);
+    });
+
+    it('uses the gateway serial on an instance used before when set in the settings and leaves the old objects alone', async () => {
+      const adapter = await start({ gatewayIndex: 1, idLayout: 'serial', devicelist: 'none', deleteFiltered: true }, undefined, existing);
+      // features of devices outside the allowlist are deleted below the serial path only
+      expect(adapter.created.filter((id) => id.startsWith('1.0'))).to.deep.equal([]);
+      expect(adapter.extracted.filter((id) => id.startsWith('1.0'))).to.deep.equal([]);
+      expect(layoutLines(adapter)).to.deep.equal(['info: Data point ids <installation>.<gatewaySerial>.<device>, set in the settings']);
+
+      const deleted = [];
+      adapter.deleteObjects = async (path) => deleted.push(path);
+      await adapter.updateDevices(true);
+      expect(deleted).to.deep.equal(['1.gA.0.features', '1.gB.0.features']);
+      expect(adapter.extracted.filter((id) => id.startsWith('1.0'))).to.deep.equal([]);
+    });
+
+    it('cleans up disabled features once only below the path the layout writes', async () => {
+      const cleanup = async (idLayout) => {
+        const adapter = setup(() => ({}));
+        adapter.config = { idLayout };
+        const deleted = [];
+        Object.assign(adapter, {
+          getAdapterObjectsAsync: async () => ({}),
+          getStatesAsync: async () => ({
+            'viessmannapi.0.1.0.features.room.isEnabled': { val: false },
+            'viessmannapi.0.1.gA.0.features.heating.circuits.1.isEnabled': { val: false },
+          }),
+          deleteObjects: async (path) => deleted.push(path),
+          connect: async () => {},
+        });
+        await adapter.onReady();
+        return deleted;
+      };
+      expect(await cleanup('serial')).to.deep.equal(['1.gA.0.features.heating.circuits.1']);
+      expect(await cleanup('legacy')).to.deep.equal(['1.0.features.room', '1.gA.0.features.heating.circuits.1']);
+      expect(await cleanup('')).to.deep.equal(['1.0.features.room', '1.gA.0.features.heating.circuits.1']);
+    });
+
+    it('decides once the installations are known when the API failed at start, creating nothing before', async () => {
+      let fail = true;
+      const adapter = setup((req) => {
+        if (req.url.includes('/equipment/installations')) {
+          if (fail) {
+            throw httpError(503);
+          }
+          return { data: [installation(1, [gateway('g1')])] };
+        }
+        return { data: [] };
+      });
+      adapter.config = { gatewayIndex: 1, idLayout: '' };
+      adapter.created = [];
+      adapter.setObjectNotExistsAsync = async (id) => adapter.created.push(id);
+      const lookups = [];
+      adapter.getObjectAsync = async (id) => (lookups.push(id), null);
+      await adapter.updateDevices(true);
+      expect(adapter.layout).to.equal('');
+      expect(adapter.created).to.deep.equal([]);
+      expect(lookups).to.deep.equal([]);
+
+      fail = false;
+      await adapter.updateDevices();
+      expect(lookups).to.deep.equal(['1.0']);
+      expect(adapter.layout).to.equal('serial');
+      expect(adapter.created).to.deep.equal(['1', '1.g1', '1.g1.0', '1.g1.0.general']);
+      expect(adapter.logs.filter((l) => l.includes('Data point ids'))).to.have.length(1);
+    });
+
+    it('keeps the behaviour of a gateway selection with a legacy gateway on an instance used before', async () => {
+      const config = { gatewayIndex: 1, gateways: ['1:gA', '1:gB'], legacyGateways: ['1:gB'] };
+      const detected = await start(config, undefined, existing);
+      const set = await start({ ...config, idLayout: 'legacy' });
+      expect(detected.layout).to.equal('legacy');
+      expect(polled(detected)).to.deep.equal(['gA', 'gB']);
+      expect(detected.extracted).to.deep.equal(['1', '1.gA.0.general', '1.0.general', '1.gA.0.features', '1.0.features', '1.events']);
+      expect(detected.created).to.deep.equal(set.created);
+      expect(detected.requests).to.deep.equal(set.requests);
+      const withoutLayout = (adapter) => adapter.logs.filter((l) => !l.includes('Data point ids'));
+      expect(withoutLayout(detected)).to.deep.equal(withoutLayout(set));
+    });
+
+    it('never takes a gateway folder for a device, but any device at <installation>.<device>', async () => {
+      // a gateway whose serial equals a device id of the installation
+      const answer = answerOf(() => installation(1, [gateway('gA', ['0', 'gA'])]));
+      const serialInstance = { 1: { type: 'device' }, '1.gA': { type: 'folder' }, '1.gA.0': { type: 'device' }, '1.gA.gA': { type: 'device' } };
+      expect((await start({}, answer, serialInstance)).layout).to.equal('serial');
+      expect((await start({}, answer, { '1.gA': { type: 'device' } })).layout).to.equal('legacy');
+      // devices at <installation>.<device> the API does not deliver now (another installation) keep the previous ids
+      expect((await start({}, answer, { 5: { type: 'device' }, '5.0': { type: 'device' } })).layout).to.equal('legacy');
+      expect((await start({}, answer, { 5: { type: 'device' }, '5.gX': { type: 'folder' } })).layout).to.equal('serial');
+    });
+
+    it('sends a command of a device below a serial to that gateway', async () => {
+      const adapter = await start({});
+      const uri = 'https://api.viessmann-climatesolutions.com/iot/v2/features/installations/1/gateways/gB/devices/0/features/heating.dhw.temperature.main/commands/setTargetTemperature';
+      const path = '1.gB.0.features.heating.dhw.temperature.main.commands.setTargetTemperature';
+      adapter.objects[path + '.setValue'] = { common: { param: 'temperature' } };
+      adapter.states[path + '.uri'] = { val: uri };
+      await adapter.onStateChange('viessmannapi.0.' + path + '.setValue', { val: 50, ack: false });
+      clearTimeout(adapter.refreshTimeout);
+      expect(adapter.requests.filter((r) => r.method === 'post').map((r) => [r.url, r.data])).to.deep.equal([[uri, { temperature: 50 }]]);
     });
   });
 

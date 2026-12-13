@@ -63,6 +63,9 @@ class Viessmannapi extends utils.Adapter {
     this.session = {};
     this.rangeMapSupport = {};
     this.gateWayIndexOject = {};
+    // id layout of the instance, decided once per start before the first device object (see decideLayout):
+    // 'legacy' = <installation>.<device>, 'serial' = <installation>.<gatewaySerial>.<device>
+    this.layout = '';
     // serials of the gateways extracted at start, per installation
     this.gatewaySerials = {};
     // an empty installation list is fetched again from this time (ms) on
@@ -122,7 +125,12 @@ class Viessmannapi extends utils.Adapter {
       const enabledStates = await this.getStatesAsync('*.features.*.isEnabled');
       let removed = 0;
       for (const id of Object.keys(enabledStates)) {
-        if (!this.isInstallationSelected(id.substring(this.namespace.length + 1).split('.')[0])) {
+        const relativeId = id.substring(this.namespace.length + 1);
+        if (!this.isInstallationSelected(relativeId.split('.')[0])) {
+          continue;
+        }
+        // ids with gateway serial set in the settings: the devices at <installation>.<device> are not touched
+        if (this.config.idLayout === 'serial' && relativeId.split('.features.')[0].split('.').length < 3) {
           continue;
         }
         if (enabledStates[id] && enabledStates[id].val === false && id.includes('.features.')) {
@@ -403,7 +411,10 @@ class Viessmannapi extends utils.Adapter {
             }
             return;
           }
-          this.installationArray = res.data.data.filter((installation) => this.isInstallationSelected(installation.id));
+          const installations = res.data.data.filter((installation) => this.isInstallationSelected(installation.id));
+          // before installationArray is set, so nothing is polled or created without a layout
+          await this.decideLayout();
+          this.installationArray = installations;
           this.log.info(this.installationArray.length + ' installations found.');
           this.checkSelection();
           if (this.installationArray.length === 0) {
@@ -461,8 +472,7 @@ class Viessmannapi extends utils.Adapter {
     for (const installation of this.installationArray) {
       const installationId = installation.id.toString();
 
-      // with gateways selected in the settings gatewayIndex is not used
-      if (this.listSetting('gateways').length === 0) {
+      if (this.usesGatewayIndex()) {
         let currentGatewayIndex = this.config.gatewayIndex;
         // gatewayIndex applies to all installations: one with fewer gateways falls back to the first
         if (currentGatewayIndex > installation.gateways.length) {
@@ -526,24 +536,79 @@ class Viessmannapi extends utils.Adapter {
     }
   }
   /**
-   * Gateways whose devices are read, with the object path of their devices. Without gateways selected in the settings
-   * the one at gatewayIndex under <installation>.<device>. Otherwise the selected gateways that were online at start:
-   * the legacy gateway of the installation under <installation>.<device>, the others under <installation>.<gatewaySerial>.<device>
+   * Once per start, as soon as the API delivered installations and before the first device object is created:
+   * the id layout of the whole instance, set in the settings (idLayout) or detected
+   */
+  async decideLayout() {
+    if (this.layout) {
+      return;
+    }
+    const setting = this.config.idLayout;
+    if (setting === 'legacy' || setting === 'serial') {
+      this.layout = setting;
+    } else {
+      this.layout = (await this.hasLegacyDevices()) ? 'legacy' : 'serial';
+    }
+    this.log.info(
+      'Data point ids ' +
+        (this.layout === 'serial' ? '<installation>.<gatewaySerial>.<device>' : '<installation>.<device>') +
+        (setting === this.layout ? ', set in the settings' : ', detected'),
+    );
+  }
+  /**
+   * Tells if this instance has a device at <installation>.<device>, i.e. was used with the previous ids.
+   * A gateway folder <installation>.<serial> is no device, so it never counts.
+   */
+  async hasLegacyDevices() {
+    // the devices of all gateways (also offline ones) of all installations the API delivers
+    for (const installation of this.knownInstallations) {
+      const deviceIds = new Set();
+      for (const gateway of installation.gateways || []) {
+        (gateway.devices || []).forEach((device) => deviceIds.add(String(device.id)));
+      }
+      for (const deviceId of deviceIds) {
+        const obj = await this.getObjectAsync(installation.id + '.' + deviceId);
+        if (obj && obj.type === 'device') {
+          return true;
+        }
+      }
+    }
+    // none of them: any other device at <installation>.<device>, e.g. of an installation, gateway or device the API
+    // does not deliver at the moment, also keeps the previous ids
+    const depth = this.namespace.split('.').length + 2;
+    const view = await this.getObjectViewAsync('system', 'device', { startkey: this.namespace + '.', endkey: this.namespace + '.\u9999' });
+    return view.rows.some((row) => row.id.split('.').length === depth);
+  }
+  /**
+   * One gateway per installation, chosen by gatewayIndex: only with the previous ids and no gateways selected
+   */
+  usesGatewayIndex() {
+    return this.layout !== 'serial' && this.listSetting('gateways').length === 0;
+  }
+  /**
+   * Gateways whose devices are read, with the object path of their devices. With gatewayIndex (see usesGatewayIndex)
+   * the one at gatewayIndex under <installation>.<device>. Otherwise the selected gateways, with the ids with gateway serial
+   * and no selection all gateways, that were online at start: with the previous ids the legacy gateway of the installation
+   * under <installation>.<device>, all others under <installation>.<gatewaySerial>.<device>
    * @param {Record<string, any>} installation
    * @returns {{gateway: Record<string, any>, path: string}[]}
    */
   polledGateways(installation) {
     const installationId = installation.id.toString();
-    const selection = this.listSetting('gateways');
-    if (selection.length === 0) {
+    if (this.usesGatewayIndex()) {
       const gateway = installation.gateways[this.gateWayIndexOject[installationId] - 1];
       return gateway ? [{ gateway, path: installationId }] : [];
     }
     const prefix = installationId + ':';
+    const selection = this.listSetting('gateways');
+    // without a selection (ids with gateway serial only) all gateways, ordered by serial
+    const values = selection.length > 0
+      ? selection.filter((value) => value.startsWith(prefix))
+      : installation.gateways.map((gateway) => prefix + gateway.serial).sort();
     // the first listed legacy gateway of the installation owns <installation>.<device>, online or not
-    const legacy = this.listSetting('legacyGateways').find((value) => value.startsWith(prefix));
+    const legacy = this.layout === 'serial' ? undefined : this.listSetting('legacyGateways').find((value) => value.startsWith(prefix));
     const polled = [];
-    for (const value of selection.filter((value) => value.startsWith(prefix))) {
+    for (const value of values) {
       const serial = value.substring(prefix.length);
       const gateway = installation.gateways.find((gateway) => String(gateway.serial) === serial && gateway.aggregatedStatus !== 'Offline');
       if (gateway) {
@@ -595,7 +660,7 @@ class Viessmannapi extends utils.Adapter {
       }
     }
     const legacy = {};
-    for (const value of this.listSetting('legacyGateways')) {
+    for (const value of this.layout === 'serial' ? [] : this.listSetting('legacyGateways')) {
       const installationId = value.split(':')[0];
       if (legacy[installationId]) {
         this.log.warn(
@@ -676,7 +741,7 @@ class Viessmannapi extends utils.Adapter {
     }
     for (const installation of this.installationArray) {
       const currentGatewayIndex = this.gateWayIndexOject[installation.id.toString()];
-      if (this.listSetting('gateways').length === 0 && !installation['gateways'][currentGatewayIndex - 1]) {
+      if (this.usesGatewayIndex() && !installation['gateways'][currentGatewayIndex - 1]) {
         this.log.warn('No gateway found for installation ' + installation.id);
         continue;
       }
@@ -972,7 +1037,7 @@ class Viessmannapi extends utils.Adapter {
     for (const installation of this.installationArray) {
       const installationId = installation.id.toString();
       const currentGatewayIndex = this.gateWayIndexOject[installationId];
-      if (this.listSetting('gateways').length === 0 && !installation['gateways'][currentGatewayIndex - 1]) {
+      if (this.usesGatewayIndex() && !installation['gateways'][currentGatewayIndex - 1]) {
         this.log.warn('No gateway found for installation ' + installation.id + 'and index ' + currentGatewayIndex);
         continue;
       }
