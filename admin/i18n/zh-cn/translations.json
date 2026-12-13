@@ -14,7 +14,7 @@
     "Device IDs separated by commas, for example: 0, HeatDemandControl. Empty: all devices.": "用逗号分隔的设备 ID，例如：0, HeatDemandControl。留空：所有设备。",
     "Do not fetch gateway events": "不获取网关事件",
     "Events are the history of the installation, for example status changes and error messages. They are not needed for values and commands.": "事件是系统的历史记录，例如状态变化和错误消息。值和命令不需要它们。",
-    "Every update costs one API call per device. The free Viessmann plan allows 1450 calls per day.": "每次更新对每个设备消耗一次 API 调用。Viessmann 免费套餐每天允许 1450 次调用。",
+    "Every update costs one API call per device. The free Viessmann plan allows 1450 calls per day. In addition, the adapter requests the installation list once an hour to refresh the installation status (aggregatedStatus); this is skipped when all regular requests including the events would exceed 1400 per day.": "每次更新对每个设备消耗一次 API 调用。Viessmann 免费套餐每天允许 1450 次调用。此外，适配器每小时请求一次安装列表，以更新安装状态（aggregatedStatus）；如果包括事件在内的所有常规调用每天将超过 1400 次，则跳过此请求。",
     "Every update costs one API call.": "每次更新消耗一次 API 调用。",
     "Example: one device every 2 minutes = 720 calls per day. The minimum is 0.5 minutes.": "示例：一个设备每 2 分钟一次 = 每天 720 次调用。最小值为 0.5 分钟。",
     "For example RoomControl. Without this option they are read only once at adapter start.": "例如 RoomControl。不启用此选项时，它们仅在适配器启动时读取一次。",
