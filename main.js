@@ -181,7 +181,7 @@ class Viessmannapi extends utils.Adapter {
       );
     }
     let polls = 0;
-    this.updateInterval = setInterval(async () => {
+    this.updateInterval = this.setInterval(async () => {
       // states of the installations such as aggregatedStatus (#51): one request about once an hour
       const due = ++polls % Math.max(1, Math.round(60 / this.config.interval)) === 0;
       if (due && this.installationArray.length > 0 && statusRefreshFits()) {
@@ -193,14 +193,14 @@ class Viessmannapi extends utils.Adapter {
     }, this.config.interval * 60 * 1000);
 
     if (!this.config.disableEvents) {
-      this.eventInterval = setInterval(async () => {
+      this.eventInterval = this.setInterval(async () => {
         await this.getEvents();
       }, this.config.eventInterval * 60 * 1000);
     }
 
     // without a usable expires_in the interval would be NaN and fire continuously
     const expiresIn = Number(this.session.expires_in) > 100 ? Number(this.session.expires_in) : 3600;
-    this.refreshTokenInterval = setInterval(() => {
+    this.refreshTokenInterval = this.setInterval(() => {
       this.refreshToken();
     }, (expiresIn - 100) * 1000);
   }
@@ -255,7 +255,7 @@ class Viessmannapi extends utils.Adapter {
       delay = this.loginRetryDelay;
       this.log.warn(`Login failed. Next login in ${delay / 60000} min`);
     }
-    this.reLoginTimeout = setTimeout(() => {
+    this.reLoginTimeout = this.setTimeout(() => {
       this.reLoginTimeout = null;
       next().catch((error) => this.log.error('Login failed: ' + error));
     }, delay);
@@ -565,7 +565,7 @@ class Viessmannapi extends utils.Adapter {
       this.log.info('Data point ids ' + ids(this.layout) + ', detected and stored in the settings');
       this.unloaded = true;
       // in case js-controller does not restart the instance
-      this.restartTimeout = setTimeout(() => this.restart(), 60 * 1000);
+      this.restartTimeout = this.setTimeout(() => this.restart(), 60 * 1000);
       return true;
     } catch (error) {
       this.log.info('Data point ids ' + ids(this.layout) + ', detected');
@@ -908,11 +908,11 @@ class Viessmannapi extends utils.Adapter {
               if (error.response && error.response.status === 401) {
                 error.response && this.log.debug(JSON.stringify(error.response.data));
                 this.log.info(element.path + ' receive 401 error. Refresh Token in 30 seconds');
-                this.refreshTokenTimeout && clearTimeout(this.refreshTokenTimeout);
+                this.refreshTokenTimeout && this.clearTimeout(this.refreshTokenTimeout);
                 if (this.unloaded) {
                   return;
                 }
-                this.refreshTokenTimeout = setTimeout(() => {
+                this.refreshTokenTimeout = this.setTimeout(() => {
                   this.refreshToken();
                 }, 1000 * 30);
 
@@ -1151,11 +1151,11 @@ class Viessmannapi extends utils.Adapter {
             error.response && this.log.debug(JSON.stringify(error.response.data));
 
             this.log.info('Get Events receive 401 error. Refresh Token in 30 seconds');
-            this.refreshTokenTimeout && clearTimeout(this.refreshTokenTimeout);
+            this.refreshTokenTimeout && this.clearTimeout(this.refreshTokenTimeout);
             if (this.unloaded) {
               return;
             }
-            this.refreshTokenTimeout = setTimeout(() => {
+            this.refreshTokenTimeout = this.setTimeout(() => {
               this.refreshToken();
             }, 1000 * 30);
 
@@ -1295,13 +1295,13 @@ class Viessmannapi extends utils.Adapter {
     try {
       this.unloaded = true;
       this.setState('info.connection', false, true);
-      clearTimeout(this.refreshTimeout);
-      clearTimeout(this.restartTimeout);
-      this.reLoginTimeout && clearTimeout(this.reLoginTimeout);
-      this.refreshTokenTimeout && clearTimeout(this.refreshTokenTimeout);
-      this.updateInterval && clearInterval(this.updateInterval);
-      this.eventInterval && clearInterval(this.eventInterval);
-      clearInterval(this.refreshTokenInterval);
+      this.clearTimeout(this.refreshTimeout);
+      this.clearTimeout(this.restartTimeout);
+      this.reLoginTimeout && this.clearTimeout(this.reLoginTimeout);
+      this.refreshTokenTimeout && this.clearTimeout(this.refreshTokenTimeout);
+      this.updateInterval && this.clearInterval(this.updateInterval);
+      this.eventInterval && this.clearInterval(this.eventInterval);
+      this.clearInterval(this.refreshTokenInterval);
       callback();
     } catch (e) {
       this.log.error('Error: ' + e);
@@ -1412,11 +1412,11 @@ class Viessmannapi extends utils.Adapter {
             this.log.error('Data: ' + JSON.stringify(data));
           });
         // several commands in a row cause one refresh
-        clearTimeout(this.refreshTimeout);
+        this.clearTimeout(this.refreshTimeout);
         if (this.unloaded) {
           return;
         }
-        this.refreshTimeout = setTimeout(async () => {
+        this.refreshTimeout = this.setTimeout(async () => {
           await this.updateDevices();
         }, 10 * 1000);
       }

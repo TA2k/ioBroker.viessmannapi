@@ -36,6 +36,27 @@ class FakeAdapter {
   restart() {
     this.restarted = true;
   }
+  // timers like js-controller: validated, on the global timers at call time (so sinon fake timers apply),
+  // but not cleared on unload here, so the tests see what the adapter clears itself
+  setTimeout(cb, ms) {
+    FakeAdapter.assertTimeout(ms);
+    return setTimeout(cb, ms);
+  }
+  clearTimeout(timer) {
+    clearTimeout(timer);
+  }
+  setInterval(cb, ms) {
+    FakeAdapter.assertTimeout(ms);
+    return setInterval(cb, ms);
+  }
+  clearInterval(interval) {
+    clearInterval(interval);
+  }
+  static assertTimeout(ms) {
+    if (typeof ms !== 'number' || Number.isNaN(ms) || ms < 0 || ms > 2 ** 31 - 1) {
+      throw new Error('Invalid timeout ' + ms);
+    }
+  }
   async getObjectViewAsync(_design, type, params) {
     const rows = Object.keys(this.objects)
       .map((id) => ({ id: this.namespace + '.' + id, value: this.objects[id] }))
