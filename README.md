@@ -133,6 +133,10 @@ Notes:
 - If an option is switched off again, the adapter creates the data points again at its next start.
 
 ## Changelog
+### **WORK IN PROGRESS**
+
+- fix: empty objects in the API answer (e.g. `commands: {}`) no longer create empty channels; empty channels that already exist stay and can be deleted by hand (#132)
+
 ### 2.6.2 (2026-12-13)
 
 - the adapter now requires Node.js 22 or newer, js-controller 6.0.11 or newer and admin 7.6.17 or newer.
