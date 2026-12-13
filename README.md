@@ -135,6 +135,10 @@ Notes:
 ## Changelog
 ### **WORK IN PROGRESS**
 
+- the adapter now requires Node.js 22 or newer, js-controller 6.0.11 or newer and admin 7.6.17 or newer.
+- fix: errors while writing objects/states (e.g. a DB call failing, unexpected array elements) are logged with the state id and no longer crash the adapter
+- fix: arrays of booleans create boolean states instead of empty channels
+- fix: when an array in the API response gets shorter, becomes a single value or null, or has a null entry, the states it no longer has are set to null once instead of keeping old values
 - fix: installations are fetched again on the next poll when the fetch at start failed, and the events are read then; an empty installation list is checked once an hour; info.connection is only true while installations are known (#103, #138)
 - fix: a failed login is retried, at start and after a failed token refresh: temporary failures after 1, 2, 4 ... min up to hourly, logins rejected by Viessmann (wrong password, client not registered) hourly with one error line per streak; no polls while a login is pending; no token request without an authorization code (#45, #27)
 - fix: with several installations, one without a gateway at gatewayIndex no longer stops the others; an invalid gatewayIndex falls back to the first gateway (#80)
