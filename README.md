@@ -136,6 +136,9 @@ Notes:
 ### **WORK IN PROGRESS**
 
 - the adapter now requires Node.js 22 or newer, js-controller 6.0.11 or newer and admin 7.6.17 or newer.
+- fix: errors while writing objects/states (e.g. a DB call failing, unexpected array elements) are logged with the state id and no longer crash the adapter
+- fix: arrays of booleans create boolean states instead of empty channels
+- fix: when an array in the API response gets shorter, becomes a single value or null, or has a null entry, the states it no longer has are set to null once instead of keeping old values
 
 ### 2.6.1 (2026-12-12)
 
