@@ -29,19 +29,6 @@
         "uk": "виправлено: немає попередження на кожному опитуванні, коли API змінює форму значення (#145, #146): `null` більше не записується в канал, створений для попереднього об'єкта, одне значення замінює такий канал станом, `common.type`, який відсутній або не відповідає значенню, виправляється (`mixed`, якщо він постійно змінюється)\nвиправлено: числа з 16-17 значущими цифрами (наприклад, `1566.1000000000001`) більше не зберігаються як рядки\nfix: команди з одним параметром об'єкта (наприклад, `setSchedule`) тепер надсилають JSON, записаний до `setValue` як об'єкт замість рядка; булеві параметри більше не надсилаються як 1/0",
         "zh-cn": "修复：当 API 更改值的形状时，每次轮询都不会发出警告 (#145, #146)：`null` 不再写入为先前对象创建的通道，单个值用状态替换这样的通道，缺失或不适合该值的 `common.type` 被更正（如果不断变化，则为 `mixed`）\n修复：具有 16-17 个有效数字的数字（例如 `1566.1000000000001`）不再存储为字符串\n修复：带有单个对象参数（例如 `setSchedule`）的命令现在将写入 `setValue` 的 JSON 作为对象而不是字符串发送；布尔参数不再作为 1/0 发送"
       },
-      "2.6.0": {
-        "en": "optional filters to reduce the number of objects: feature blocklist, skip metadata states, disable events, delete filtered objects; new settings page (jsonConfig) with grouped options and help texts",
-        "de": "Optionale Filter zur Reduzierung der Objekte: Feature-Ausschlussliste, Metadaten-Datenpunkte weglassen, Events abschalten, gefilterte Objekte löschen; neue Einstellungsseite (jsonConfig) mit gruppierten Optionen und Hilfetexten",
-        "ru": "необязательные фильтры для уменьшения количества объектов: список исключённых функций, пропуск состояний метаданных, отключение событий, удаление отфильтрованных объектов; новая страница настроек (jsonConfig) со сгруппированными параметрами и текстами справки",
-        "pt": "filtros opcionais para reduzir o número de objetos: lista de bloqueio de funcionalidades, ignorar estados de metadados, desativar eventos, eliminar objetos filtrados; nova página de configurações (jsonConfig) com opções agrupadas e textos de ajuda",
-        "nl": "optionele filters om het aantal objecten te verminderen: blokkeerlijst voor features, metadata-states overslaan, events uitschakelen, gefilterde objecten verwijderen; nieuwe instellingenpagina (jsonConfig) met gegroepeerde opties en helpteksten",
-        "fr": "filtres optionnels pour réduire le nombre d'objets : liste de blocage des fonctionnalités, ignorer les états de métadonnées, désactiver les événements, supprimer les objets filtrés ; nouvelle page de paramètres (jsonConfig) avec options groupées et textes d'aide",
-        "it": "filtri opzionali per ridurre il numero di oggetti: blocklist delle funzionalità, salta gli stati dei metadati, disattiva gli eventi, elimina gli oggetti filtrati; nuova pagina delle impostazioni (jsonConfig) con opzioni raggruppate e testi di aiuto",
-        "es": "filtros opcionales para reducir el número de objetos: lista de bloqueo de funciones, omitir estados de metadatos, desactivar eventos, eliminar objetos filtrados; nueva página de configuración (jsonConfig) con opciones agrupadas y textos de ayuda",
-        "pl": "opcjonalne filtry zmniejszające liczbę obiektów: lista blokowanych funkcji, pomijanie stanów metadanych, wyłączanie zdarzeń, usuwanie odfiltrowanych obiektów; nowa strona ustawień (jsonConfig) z pogrupowanymi opcjami i tekstami pomocy",
-        "uk": "необов'язкові фільтри для зменшення кількості об'єктів: список виключених функцій, пропуск станів метаданих, вимкнення подій, видалення відфільтрованих об'єктів; нова сторінка налаштувань (jsonConfig) зі згрупованими параметрами та довідковими текстами",
-        "zh-cn": "可选过滤器以减少对象数量：功能阻止列表、跳过元数据状态、禁用事件、删除已过滤的对象；新的设置页面 (jsonConfig)，包含分组选项和帮助文本"
-      },
       "2.5.0": {
         "en": "reduce unused states",
         "de": "Ungenutzte Object State entfernt",
