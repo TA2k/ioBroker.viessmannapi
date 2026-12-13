@@ -459,7 +459,9 @@ class Viessmannapi extends utils.Adapter {
         );
         currentGatewayIndex = 1;
       }
-      if (installation.gateways.length > 1) {
+      if (installation.gateways.length > 1 && this.config.allGateways) {
+        this.log.info('Found ' + installation.gateways.length + ' online gateways, all are read for installation ' + installation.id);
+      } else if (installation.gateways.length > 1) {
         this.log.warn(
           'Found ' +
             installation.gateways.length +
@@ -476,26 +478,59 @@ class Viessmannapi extends utils.Adapter {
         this.log.info(JSON.stringify(installation.gateways));
         continue;
       }
-      for (const device of gateway.devices) {
-        await this.setObjectNotExistsAsync(installationId + '.' + device.id, {
-          type: 'device',
-          common: {
-            name: device.modelId,
-          },
-          native: {},
-        });
+      for (const polled of this.polledGateways(installation)) {
+        if (polled.path !== installationId) {
+          await this.setObjectNotExistsAsync(polled.path, {
+            type: 'folder',
+            common: {
+              name: (polled.gateway.gatewayType || 'Gateway') + ' ' + polled.gateway.serial,
+            },
+            native: {},
+          });
+        }
+        for (const device of polled.gateway.devices) {
+          await this.setObjectNotExistsAsync(polled.path + '.' + device.id, {
+            type: 'device',
+            common: {
+              name: device.modelId,
+            },
+            native: {},
+          });
 
-        await this.setObjectNotExistsAsync(installationId + '.' + device.id + '.general', {
-          type: 'channel',
-          common: {
-            name: 'General Device Information',
-          },
-          native: {},
-        });
+          await this.setObjectNotExistsAsync(polled.path + '.' + device.id + '.general', {
+            type: 'channel',
+            common: {
+              name: 'General Device Information',
+            },
+            native: {},
+          });
 
-        this.extractKeys(this, installationId + '.' + device.id + '.general', device);
+          this.extractKeys(this, polled.path + '.' + device.id + '.general', device);
+        }
       }
     }
+  }
+  /**
+   * Gateways whose devices are read, with the object path of their devices: the one at gatewayIndex under
+   * <installation>.<device>, with allGateways also the other online ones under <installation>.<gatewaySerial>.<device>
+   * @param {Record<string, any>} installation
+   * @returns {{gateway: Record<string, any>, path: string}[]}
+   */
+  polledGateways(installation) {
+    const installationId = installation.id.toString();
+    const selected = installation.gateways[this.gateWayIndexOject[installationId] - 1];
+    if (!selected) {
+      return [];
+    }
+    const polled = [{ gateway: selected, path: installationId }];
+    if (this.config.allGateways) {
+      for (const gateway of installation.gateways) {
+        if (gateway !== selected) {
+          polled.push({ gateway, path: installationId + '.' + String(gateway.serial).replace(/[^\w-]/g, '_') });
+        }
+      }
+    }
+    return polled;
   }
   /**
    * With several gateways the offline ones are left out; gatewayIndex counts the remaining ones
@@ -525,10 +560,11 @@ class Viessmannapi extends utils.Adapter {
     const deviceList = this.config.devicelist ? this.config.devicelist.replace(/\s/g, '').split(',') : null;
     let devices = 0;
     for (const installation of this.installationArray) {
-      const gateway = installation.gateways[this.gateWayIndexOject[installation.id.toString()] - 1];
-      for (const device of gateway ? gateway.devices : []) {
-        if ((!deviceList || deviceList.includes(device.id.toString())) && !this.isReadAtStartOnly(device)) {
-          devices++;
+      for (const { gateway } of this.polledGateways(installation)) {
+        for (const device of gateway.devices) {
+          if ((!deviceList || deviceList.includes(device.id.toString())) && !this.isReadAtStartOnly(device)) {
+            devices++;
+          }
         }
       }
     }
@@ -570,13 +606,17 @@ class Viessmannapi extends utils.Adapter {
         continue;
       }
 
-      for (const device of installation['gateways'][currentGatewayIndex - 1]['devices']) {
+      // path: object path of the gateway's devices, see polledGateways
+      const devices = this.polledGateways(installation).flatMap((polled) =>
+        polled.gateway.devices.map((device) => ({ device, path: polled.path })),
+      );
+      for (const { device, path } of devices) {
         if (this.config.devicelist) {
           const deviceArray = this.config.devicelist.replace(/\s/g, '').split(',');
           if (!deviceArray.includes(device.id.toString())) {
             this.log.debug('ignore for update: ' + device.id);
             if (ignoreFilter && this.config.deleteFiltered) {
-              await this.deleteObjects(installation.id + '.' + device.id + '.features');
+              await this.deleteObjects(path + '.' + device.id + '.features');
             }
             continue;
           }
@@ -631,7 +671,7 @@ class Viessmannapi extends utils.Adapter {
               if (Array.isArray(data)) {
                 data = data.filter(item => !item.feature || !item.feature.startsWith('device.messages.logbook'));
               }
-              const extractPath = installation.id + '.' + device.id + '.' + element.path;
+              const extractPath = path + '.' + device.id + '.' + element.path;
               if (Array.isArray(data)) {
                 // Drop features matching the blocklist
                 const blocklist = (this.config.featureBlocklist || '').replace(/\s/g, '').split(',').filter(p => p);
@@ -690,7 +730,7 @@ class Viessmannapi extends utils.Adapter {
                 return;
               }
               if (error.request && !error.response) {
-                this.log.info('Viessmann API did not answer ' + installation.id + '.' + device.id + '.' + element.path + ' (' + (error.message || error.code) + '), next try at the next poll');
+                this.log.info('Viessmann API did not answer ' + path + '.' + device.id + '.' + element.path + ' (' + (error.message || error.code) + '), next try at the next poll');
                 return;
               }
               this.log.error(url);

@@ -410,6 +410,102 @@ describe('main.js', () => {
     });
   });
 
+  describe('all gateways of an installation', () => {
+    // two gateways with a device 0 each, like a Vitoconnect and a TCU (#53)
+    const twoGateways = () => {
+      const inst = installation(1, [gateway('gA'), gateway('gB')]);
+      inst.gateways[0].gatewayType = 'VitoconnectOpto2';
+      inst.gateways[1].gatewayType = 'TCU101';
+      return inst;
+    };
+    const start = async (config, answer = () => ({ data: [twoGateways()] })) => {
+      const adapter = setup((req) => (req.url.includes('/equipment/installations') ? answer() : { data: [] }));
+      adapter.config = config;
+      adapter.created = [];
+      adapter.setObjectNotExistsAsync = async (id, obj) => adapter.created.push(id + ':' + obj.type);
+      adapter.extracted = [];
+      adapter.extractKeys = (_adapter, path) => adapter.extracted.push(path);
+      await adapter.updateDevices(true);
+      return adapter;
+    };
+    const polled = (adapter) => adapter.requests.filter((r) => r.url.includes('/features')).map((r) => r.url);
+    const featureUrl = (serial) =>
+      `https://api.viessmann-climatesolutions.com/iot/v2/features/installations/1/gateways/${serial}/devices/0/features?skipDisabled=true`;
+
+    it('reads only the gateway at gatewayIndex by default, with the same requests, ids and logs as before', async () => {
+      const before = await start({ gatewayIndex: 1 });
+      const off = await start({ gatewayIndex: 1, allGateways: false });
+      expect(polled(before)).to.deep.equal([featureUrl('gA')]);
+      expect(before.created).to.deep.equal(['1:device', '1.0:device', '1.0.general:channel']);
+      expect(before.extracted).to.deep.equal(['1', '1.0.general', '1.0.features']);
+      expect(off.requests).to.deep.equal(before.requests);
+      expect(off.created).to.deep.equal(before.created);
+      expect(off.extracted).to.deep.equal(before.extracted);
+      expect(off.logs).to.deep.equal(before.logs);
+    });
+
+    it('reads every online gateway, the other ones below their serial', async () => {
+      const adapter = await start({ gatewayIndex: 1, allGateways: true });
+      expect(polled(adapter)).to.deep.equal([featureUrl('gA'), featureUrl('gB')]);
+      expect(adapter.created).to.deep.equal([
+        '1:device',
+        '1.0:device',
+        '1.0.general:channel',
+        '1.gB:folder',
+        '1.gB.0:device',
+        '1.gB.0.general:channel',
+      ]);
+      expect(adapter.extracted).to.deep.equal(['1', '1.0.general', '1.gB.0.general', '1.0.features', '1.gB.0.features']);
+      expect(adapter.logs.filter((l) => l.startsWith('warn'))).to.deep.equal([]);
+
+      // gatewayIndex keeps choosing the gateway whose devices stay at <installation>.<device>
+      const second = await start({ gatewayIndex: 2, allGateways: true });
+      expect(second.extracted).to.deep.equal(['1', '1.0.general', '1.gA.0.general', '1.0.features', '1.gA.0.features']);
+      expect(polled(second)).to.deep.equal([featureUrl('gB'), featureUrl('gA')]);
+    });
+
+    it('leaves out offline gateways', async () => {
+      const adapter = await start({ gatewayIndex: 1, allGateways: true }, () => {
+        const inst = twoGateways();
+        inst.gateways.splice(1, 0, gateway('gOff'));
+        inst.gateways[1].aggregatedStatus = 'Offline';
+        return { data: [inst] };
+      });
+      expect(polled(adapter)).to.deep.equal([featureUrl('gA'), featureUrl('gB')]);
+      expect(adapter.created.filter((id) => id.includes('gOff'))).to.deep.equal([]);
+    });
+
+    it('sends a command of a device of another gateway to that gateway', async () => {
+      const adapter = await start({ gatewayIndex: 1, allGateways: true });
+      const uri = featureUrl('gB').split('?')[0] + '/heating.dhw.temperature.main/commands/setTargetTemperature';
+      const id = 'viessmannapi.0.1.gB.0.features.heating.dhw.temperature.main.commands.setTargetTemperature.setValue';
+      adapter.objects['1.gB.0.features.heating.dhw.temperature.main.commands.setTargetTemperature.setValue'] = { common: { param: 'temperature' } };
+      adapter.states['1.gB.0.features.heating.dhw.temperature.main.commands.setTargetTemperature.uri'] = { val: uri };
+      await adapter.onStateChange(id, { val: 50, ack: false });
+      clearTimeout(adapter.refreshTimeout);
+      expect(adapter.requests.filter((r) => r.method === 'post').map((r) => [r.url, r.data])).to.deep.equal([[uri, { temperature: 50 }]]);
+    });
+
+    it('counts the devices of all read gateways in the request budget', async () => {
+      const adapter = await start({ gatewayIndex: 1, allGateways: true, interval: 2, disableEvents: true });
+      expect(adapter.regularRequestsPerDay()).to.equal(2 * 720 + 24);
+      adapter.config.allGateways = false;
+      expect(adapter.regularRequestsPerDay()).to.equal(720 + 24);
+    });
+
+    it('requests no further gateway after a 429', async () => {
+      const adapter = setup((req) => {
+        if (req.url.includes('/equipment/installations')) {
+          return { data: [twoGateways()] };
+        }
+        throw httpError(429, { errorType: 'RATE_LIMIT_EXCEEDED', extendedPayload: { limitReset: Date.now() + 60 * 60 * 1000 } });
+      });
+      adapter.config = { gatewayIndex: 1, allGateways: true };
+      await adapter.updateDevices(true);
+      expect(polled(adapter)).to.deep.equal([featureUrl('gA')]);
+    });
+  });
+
   describe('rate limit', () => {
     const features = (r) => r.method === 'get' && r.url.includes('/features');
 

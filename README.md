@@ -113,6 +113,13 @@ var standard = '{"mon":[{"start":"00:00","end":"24:00","mode":"standard","positi
 setState("viessmannapi.0.xxxxxxx.0.features.ventilation.schedule.commands.setSchedule.setValue", JSON.parse(standard));
 ```
 
+## Several gateways in one installation
+
+By default the adapter reads one gateway per installation: the online gateway at "Gateway number" (page "Polling", 1 = first online gateway). Its devices are at `viessmannapi.0.<installation>.<device>`.
+
+With "Read all online gateways" the other online gateways of the installation are read in addition. Their devices are at `viessmannapi.0.<installation>.<gateway serial>.<device>`, so two gateways that both have a device `0` do not collide; commands (`setValue`) go to the gateway the device belongs to. The data points of the gateway at "Gateway number" do not move. Offline gateways are left out at adapter start.
+Each additional device costs one API call per update (the free plan allows 1450 calls per day). The device allowlist applies to the devices of all gateways.
+
 ## Reduce the number of data points
 
 The Viessmann API delivers a lot of data points. In the instance settings their number can be reduced on the page "Data points".
@@ -133,6 +140,10 @@ Notes:
 - If an option is switched off again, the adapter creates the data points again at its next start.
 
 ## Changelog
+### **WORK IN PROGRESS**
+
+- feat: optional reading of all online gateways of an installation; devices of the additional gateways are at `<installation>.<gateway serial>.<device>`, the gateway at gatewayIndex keeps its ids (#80, #53)
+
 ### 2.6.2 (2026-12-13)
 
 - the adapter now requires Node.js 22 or newer, js-controller 6.0.11 or newer and admin 7.6.17 or newer.

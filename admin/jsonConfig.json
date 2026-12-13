@@ -125,6 +125,17 @@
                     "md": 6,
                     "lg": 4,
                     "xl": 3
+                },
+                "allGateways": {
+                    "type": "checkbox",
+                    "newLine": true,
+                    "label": "Read all online gateways",
+                    "help": "The gateway at the gateway number keeps its data points. The other online gateways are read in addition, their devices below the gateway serial: installation.serial.device. Each of their devices costs one more API call per update.",
+                    "xs": 12,
+                    "sm": 12,
+                    "md": 12,
+                    "lg": 12,
+                    "xl": 12
                 }
             },
             "collapsable": true,
